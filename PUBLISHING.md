@@ -4,10 +4,11 @@
 
 - Public GitHub repository: <https://github.com/sunpole/opencode-ab-lab> (`main`, MIT License).
 - Releases/tags: `v0.1.0` (first public release) and `v0.1.1` (single-source versioning and npm publication).
-- npm package: [`opencode-ab-lab@0.1.1`](https://www.npmjs.com/package/opencode-ab-lab) (public, `latest` after the owner runs the 2FA `npm publish`; `0.1.1` is the first npm release).
+- npm package: [`opencode-ab-lab@0.1.1`](https://www.npmjs.com/package/opencode-ab-lab) (public, `latest`; `0.1.1` is the first npm release, installed and verified in a clean isolated profile: `u-ab-lab 0.1.1`).
 - Install with an `opencode` CLI 2.6.6+: `opencode plugin add opencode-ab-lab@0.1.1` (npm) or `opencode plugin add github:sunpole/opencode-ab-lab` (GitHub; pin `#v0.1.1`).
 - Local install scripts: `scripts/install.ps1` (Windows) and `scripts/install.sh` (macOS/Linux) copy the whole package to `~/.config/opencode/plugins/opencode-ab-lab` (`%USERPROFILE%\.config\opencode\plugins\opencode-ab-lab` on Windows); verified on a temporary `XDG_CONFIG_HOME`.
 - Plugin id in OpenCode: `u-ab-lab` (`opencode plugin list`).
+- Verified: `npm test` 20/20 (+ version check), `npm pack --dry-run` (10 files, no internal notes), GitHub install (`github:sunpole/opencode-ab-lab#v0.1.1`) and npm install (`opencode-ab-lab@0.1.1`) in clean isolated profiles via CLI 2.6.6, install scripts on a temporary `XDG_CONFIG_HOME`.
 
 ## Version source of truth
 
