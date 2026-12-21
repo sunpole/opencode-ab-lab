@@ -9,7 +9,7 @@
 ## Checklist
 
 - [ ] `npm test` passes.
-- [ ] Version bumped in `package.json` and `CHANGELOG.md` (for user-visible changes).
+- [ ] For user-visible changes: `CHANGELOG.md` section added, version bumped in `package.json`, and `npm run version:sync` run.
 - [ ] Tests added or updated for behavior changes.
 - [ ] Data schema changes are backward compatible or documented.
 - [ ] No network calls, no new runtime dependencies beyond `@opencode/plugin`.

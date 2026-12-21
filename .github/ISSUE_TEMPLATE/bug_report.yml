@@ -27,7 +27,7 @@ body:
     id: plugin-version
     attributes:
       label: Plugin version or commit
-      placeholder: "0.1.0 or #v0.1.0 / commit hash"
+      placeholder: "0.1.1 or #v0.1.1 / commit hash"
     validations:
       required: true
   - type: input
@@ -57,6 +57,7 @@ body:
     attributes:
       label: Installation method
       options:
+        - opencode plugin add opencode-ab-lab@X.Y.Z (npm)
         - opencode plugin add github:sunpole/opencode-ab-lab
         - Local scripts/install.ps1 or scripts/install.sh
         - Folder path in "plugins" in opencode.jsonc

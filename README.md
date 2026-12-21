@@ -2,19 +2,20 @@
 
 **An unofficial server plugin for OpenCode V2** (`opencode-ab-lab`) — automatically compares work without optimization plugins (arm A) and with them (arm B) during normal use, stores local logs, and writes an AI-readable report. The plugin runs in the OpenCode server that serves OpenCode Desktop; the OpenCode CLI connected to that server loads it as well. OpenCode and OpenCode Desktop are developed by the OpenCode team ([opencode.ai](https://opencode.ai)); this plugin is not affiliated with or endorsed by the OpenCode team.
 
-**Status:** public repository, version 0.1.0, MIT License. The npm package is not published yet. Automated tests: 20/20 pass (`npm test`). Live event capture and report generation were verified with a headless OpenCode session; a full arm switch A↔B with a real optimization plugin and the `/ab-status` / `/ab-report` commands in the interactive TUI are not yet verified (see Known validation limits).
+**Status:** public repository, version 0.1.1, MIT License. Published on npm as [`opencode-ab-lab@0.1.1`](https://www.npmjs.com/package/opencode-ab-lab). Automated tests: 20/20 pass (`npm test`). Live event capture and report generation were verified with a headless OpenCode session; a full arm switch A↔B with a real optimization plugin and the `/ab-status` / `/ab-report` commands in the interactive TUI are not yet verified (see Known validation limits).
 
 ## Quick start
 
-### 1. Install from GitHub (recommended for OpenCode 2.6.6+)
+### 1. Install from npm or GitHub
 
 Requires OpenCode 2.6.6+ and its bundled CLI (server plugin API 2.5+):
 
 ```sh
-opencode plugin add github:sunpole/opencode-ab-lab
+opencode plugin add opencode-ab-lab@0.1.1     # from npm
+opencode plugin add github:sunpole/opencode-ab-lab   # or directly from GitHub
 ```
 
-To pin this release: `opencode plugin add github:sunpole/opencode-ab-lab#v0.1.0`.
+To pin a GitHub release: `opencode plugin add github:sunpole/opencode-ab-lab#v0.1.1`.
 
 Check that the plugin is active: `opencode plugin list` should show `u-ab-lab`. OpenCode reloads plugins automatically; use `/reload` or `opencode service restart` if needed.
 
@@ -49,14 +50,6 @@ Add the checkout folder to `plugins` in your global `opencode.jsonc`:
 ```
 
 The path must point to the plugin folder (not to a single file). Remove the entry to uninstall.
-
-### 4. npm (not available yet)
-
-After publication (not done yet):
-
-```sh
-opencode plugin add opencode-ab-lab@0.1.0
-```
 
 ## Features
 
@@ -141,6 +134,8 @@ npm test
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, local install helpers, and guidelines. `npm pack --dry-run` shows the package contents.
 
+Versioning: `package.json` is the single source of truth. After adding a `CHANGELOG.md` section and changing `version`, run `npm run version:sync` — it updates `src/core.mjs` (`VERSION`), the local `VERSION.txt` (if present) and the version references in this README. `npm test` runs `npm run version:check` first and fails if `package.json`, `src/core.mjs`, `CHANGELOG.md`, and `README.md` disagree; `prepublishOnly` runs `npm test` before `npm publish`.
+
 ## Known validation limits
 
 - **Verified:** unit/logic tests 20/20; plugin load in OpenCode (`opencode plugin list`); a live headless `opencode run` captured `session.created`, `prompt`, `step`, `session.final` and produced `tasks.jsonl`, `report.md`, and `report.json`; GitHub install via the Desktop-bundled CLI 2.6.6 in an isolated profile; local install scripts on a temporary `XDG_CONFIG_HOME`.
@@ -154,7 +149,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, local install hel
 - **Contributing:** see [CONTRIBUTING.md](CONTRIBUTING.md); bug reports and feature ideas are welcome via GitHub Issues. Please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 - **AI-assisted development:** this plugin was developed with the help of **DeepSeek V4.1 Flash 1214 (Max)** (`deepseek-v4.1-flash`, reasoning effort `max`). See [CREDITS.md](CREDITS.md).
 - **License:** [MIT](LICENSE). Maintainer: [@sunpole](https://github.com/sunpole).
-- **Security:** see [SECURITY.md](SECURITY.md). npm publication checklist: [PUBLISHING.md](PUBLISHING.md).
+- **Security:** see [SECURITY.md](SECURITY.md). Release checklist: [PUBLISHING.md](PUBLISHING.md).
 
 ---
 
@@ -162,19 +157,20 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, local install hel
 
 **Неофициальный серверный плагин для OpenCode V2** (`opencode-ab-lab`) — во время обычной работы автоматически сравнивает режим без плагинов оптимизации (плечо A) и с ними (плечо B), пишет локальные логи и простой отчёт для ИИ-анализа. Плагин работает в сервере OpenCode, который обслуживает OpenCode Desktop; CLI OpenCode, подключённый к этому серверу, тоже его загружает. OpenCode и OpenCode Desktop развивает команда OpenCode ([opencode.ai](https://opencode.ai)); это неофициальный общественный плагин, не связанный с командой OpenCode и не одобренный ею.
 
-**Состояние:** публичный репозиторий, версия 0.1.0, лицензия MIT. npm-пакет пока не опубликован. Автотесты: 20/20 проходят (`npm test`). Приём событий и сборка отчёта проверены живым headless-сеансом OpenCode; полное переключение плеч A↔B с настоящим плагином оптимизации и команды `/ab-status` / `/ab-report` в интерактивном TUI ещё не проверялись (см. «Известные ограничения проверки»).
+**Состояние:** публичный репозиторий, версия 0.1.1, лицензия MIT. Пакет опубликован в npm: [`opencode-ab-lab@0.1.1`](https://www.npmjs.com/package/opencode-ab-lab). Автотесты: 20/20 проходят (`npm test`). Приём событий и сборка отчёта проверены живым headless-сеансом OpenCode; полное переключение плеч A↔B с настоящим плагином оптимизации и команды `/ab-status` / `/ab-report` в интерактивном TUI ещё не проверялись (см. «Известные ограничения проверки»).
 
 ## Быстрая установка
 
-### 1. Из GitHub (рекомендуется для OpenCode 2.6.6+)
+### 1. Из npm или GitHub
 
 Нужен OpenCode 2.6.6+ и его встроенный CLI (серверный plugin API 2.5+):
 
 ```sh
-opencode plugin add github:sunpole/opencode-ab-lab
+opencode plugin add opencode-ab-lab@0.1.1     # из npm
+opencode plugin add github:sunpole/opencode-ab-lab   # или напрямую с GitHub
 ```
 
-Закрепить версию: `opencode plugin add github:sunpole/opencode-ab-lab#v0.1.0`.
+Закрепить версию: `opencode plugin add github:sunpole/opencode-ab-lab#v0.1.1`.
 
 Проверьте, что плагин активен: `opencode plugin list` должен показать `u-ab-lab`. OpenCode перезагружает плагины автоматически; при необходимости используйте `/reload` или `opencode service restart`.
 
@@ -209,14 +205,6 @@ sh scripts/install.sh        # macOS / Linux
 ```
 
 Путь должен указывать на папку плагина (не на отдельный файл). Чтобы удалить — уберите запись.
-
-### 4. npm (пока недоступно)
-
-После публикации (её ещё не было):
-
-```sh
-opencode plugin add opencode-ab-lab@0.1.0
-```
 
 ## Возможности
 
@@ -301,6 +289,8 @@ npm test
 
 Структура проекта, локальные скрипты установки и правила — в [CONTRIBUTING.md](CONTRIBUTING.md). Состав пакета показывает `npm pack --dry-run`.
 
+Версионирование: единственный источник — `package.json`. После добавления раздела в `CHANGELOG.md` и изменения `version` выполните `npm run version:sync` — скрипт обновит `src/core.mjs` (`VERSION`), локальный `VERSION.txt` (если есть) и ссылки на версию в `README.md`. `npm test` сначала запускает `npm run version:check` и падает при расхождении `package.json`, `src/core.mjs`, `CHANGELOG.md` и `README.md`; `prepublishOnly` запускает `npm test` перед `npm publish`.
+
 ## Известные ограничения проверки
 
 - **Проверено:** тесты логики 20/20; загрузка плагина в OpenCode (`opencode plugin list`); живой headless-прогон `opencode run` записал `session.created`, `prompt`, `step`, `session.final` и создал `tasks.jsonl`, `report.md`, `report.json`; установка из GitHub через встроенный CLI 2.6.6 из OpenCode Desktop в изолированном профиле; локальные скрипты установки на временном `XDG_CONFIG_HOME`.
@@ -314,4 +304,5 @@ npm test
 - **Как помочь:** [CONTRIBUTING.md](CONTRIBUTING.md); сообщения об ошибках и идеи — через GitHub Issues. Соблюдайте [Code of Conduct](CODE_OF_CONDUCT.md).
 - **Разработка с помощью ИИ:** **DeepSeek V4.1 Flash 1214 (Max)** (`deepseek-v4.1-flash`, reasoning effort `max`) — см. [CREDITS.md](CREDITS.md).
 - **Лицензия:** [MIT](LICENSE). Сопровождающий: [@sunpole](https://github.com/sunpole).
-- **Безопасность:** [SECURITY.md](SECURITY.md). Чек-лист публикации в npm: [PUBLISHING.md](PUBLISHING.md).
+- **Безопасность:** [SECURITY.md](SECURITY.md). Чек-лист релиза: [PUBLISHING.md](PUBLISHING.md).
+- Версии: единственный источник — `package.json`; `npm run version:sync` обновляет `src/core.mjs`, `VERSION.txt` и ссылки в README, `npm test` проверяет согласованность (подробнее — в [CONTRIBUTING.md](CONTRIBUTING.md)).

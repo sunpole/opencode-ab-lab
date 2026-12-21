@@ -2,7 +2,7 @@
 // Без сети, без файловой системы и без сторонних зависимостей (только встроенный node:crypto).
 import { createHash } from "node:crypto"
 
-export const VERSION = "0.1.0"
+export const VERSION = "0.1.1"
 export const MANAGED_MARKER = "AB-LAB MANAGED FILE (opencode-ab-lab)"
 export const ARMS = ["A", "B"]
 

@@ -2,6 +2,12 @@
 
 > Разработка велась с помощью ИИ: **DeepSeek V4.1 Flash 1214 (Max)** (`deepseek-v4.1-flash`, reasoning effort `max`). Подробнее — в [CREDITS.md](CREDITS.md).
 
+## 0.1.1 — 2026-12-22
+
+- **Единый источник версии — `package.json`.** Добавлен `scripts/sync-version.mjs`: `npm run version:sync` проверяет раздел `CHANGELOG.md` и синхронизирует `src/core.mjs` (`VERSION`), локальный `VERSION.txt` (если есть) и ссылки на версию в `README.md`; `npm run version:check` (входит в `npm test` и `prepublishOnly`) блокирует публикацию при расхождении версий.
+- **Публикация в npm.** Пакет `opencode-ab-lab@0.1.1` опубликован в npm; README обновлён: установка из npm (`opencode plugin add opencode-ab-lab@0.1.1`) или с GitHub, убрана пометка «npm-пакет пока не опубликован».
+- Документация: порядок выпуска версии описан в `CONTRIBUTING.md` и `PUBLISHING.md`.
+
 ## 0.1.0 — 2026-12-22
 
 Первый публичный выпуск: серверный плагин OpenCode V2 для автоматического A/B-замера плагинов оптимизации (MIT).

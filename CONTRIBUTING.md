@@ -15,7 +15,7 @@ Never post API keys, tokens, provider credentials, private prompts, or unredacte
 
 ## Development
 
-Requirements: Node.js 20+ (for tests and `npm pack`) and OpenCode V2 with the server plugin API 2.5+ for manual checks (developed against OpenCode CLI 2.5.1 and the 2.6.6 server; `opencode plugin add` from GitHub is verified with the Desktop-bundled CLI 2.6.6).
+Requirements: Node.js 20+ (for tests and `npm pack`) and OpenCode 2.6.6+ with the server plugin API 2.5+ for manual checks (`opencode plugin add` is verified with the Desktop-bundled CLI 2.6.6).
 
 ```sh
 git clone https://github.com/sunpole/opencode-ab-lab.git
@@ -57,14 +57,15 @@ To test an isolated profile, point `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STAT
 |---|---|
 | `src/index.ts` | OpenCode V2 server plugin (`u-ab-lab`): event subscription, arm rotation, managed project config, commands `/ab-status` and `/ab-report`, local files |
 | `src/core.mjs` | Pure logic (no network; only `node:crypto` from Node): JSONC parsing, config normalization, arm state, event reducer, replay, report builder, embedded AI analysis prompt |
-| `test/core.test.mjs` | Deterministic test suite (`npm test`, 20 tests) |
+| `test/core.test.mjs` | Deterministic test suite (20 tests, part of `npm test`) |
 | `examples/ab-lab.example.jsonc` | Example project configuration |
-| `scripts/install.ps1`, `scripts/install.sh` | Local install/uninstall helpers (copy the whole package; no CLI or npm needed) |
+| `scripts/sync-version.mjs` | Version sync/check; `package.json` is the single source of truth |
+| `scripts/install.ps1`, `scripts/install.sh` | Local install/uninstall helpers (copy the whole package; not shipped in the npm tarball) |
 | `.github/` | Issue and pull request templates |
 
 ## Guidelines
 
-- Keep `package.json` and `CHANGELOG.md` versions in sync.
+- Never edit version numbers by hand in `src/core.mjs`, `VERSION.txt` or `README.md`; use the version workflow below.
 - Keep the plugin dependency-free at runtime: only Node built-ins and `@opencode/plugin`. No network calls, no telemetry.
 - Do not add code that reads secrets, provider credentials, `.env` files, or stores assistant text or tool contents. Prompt previews are limited to `promptPreviewChars` (default 60, `0` disables them).
 - The plugin may write only:
@@ -77,10 +78,22 @@ To test an isolated profile, point `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STAT
 - Describe the manual checks you performed (OpenCode version, what you ran, what you saw) or explicitly write "not performed".
 - Commit messages: `AB Lab <version>: <short summary>` for releases, or a clear imperative subject for smaller changes. Disclose AI assistance in commits and pull requests when AI helped.
 
+## Versioning and release
+
+`package.json` is the single source of truth for the version. Do not edit versions in other files by hand:
+
+1. Add a `## X.Y.Z — YYYY-MM-DD` section at the top of `CHANGELOG.md`.
+2. Set the new version in `package.json` (for example `npm version X.Y.Z --no-git-tag-version`).
+3. Run `npm run version:sync`. It validates the `CHANGELOG.md` section and updates `src/core.mjs` (`VERSION`), the local `VERSION.txt` (if present) and the version references in `README.md` (`opencode-ab-lab@X.Y.Z`, `#vX.Y.Z`, status lines).
+4. Run `npm test`. It runs `npm run version:check` first and fails if `package.json`, `src/core.mjs`, `CHANGELOG.md`, and `README.md` disagree.
+5. Commit, tag `vX.Y.Z`, push `main` and the tag, create a GitHub Release, then run `npm publish --access public` (the `prepublishOnly` hook runs `npm test` again; publishing needs 2FA confirmation).
+
+`npm run version:check` is also useful in CI. Release tags must be `v<version>` and match `package.json`. `VERSION.txt` is a local mirror excluded from Git and from the npm tarball; the sync script keeps it up to date when it exists.
+
 ## Pull request checklist
 
-- [ ] `npm test` passes (20/20 or more).
-- [ ] Version bumped in `package.json` and `CHANGELOG.md` (for user-visible changes).
+- [ ] `npm test` passes (20/20 or more, including the version check).
+- [ ] For user-visible changes: `CHANGELOG.md` section added, version bumped in `package.json`, and `npm run version:sync` run.
 - [ ] Tests added or updated for behavior changes.
 - [ ] Data schema changes (`events.jsonl`, `tasks.jsonl`, `sessions.jsonl`, `state.json`) are backward compatible or documented.
 - [ ] No network calls, no new runtime dependencies beyond `@opencode/plugin`.
