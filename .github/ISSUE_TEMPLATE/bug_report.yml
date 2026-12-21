@@ -1,0 +1,96 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please do not include API keys, tokens, private prompts, or unredacted `report.md` / `events.jsonl` / `state.json` content: the report and logs can contain short prompt previews and local paths. Redact before posting.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Include the expected and actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Create .opencode/ab-lab.jsonc with ...
+        2. Open a new session and send ...
+        3. Run /ab-status or /ab-report and see ...
+    validations:
+      required: true
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Plugin version or commit
+      placeholder: "0.1.0 or #v0.1.0 / commit hash"
+    validations:
+      required: true
+  - type: input
+    id: desktop-version
+    attributes:
+      label: OpenCode Desktop version
+      description: Settings → About, or the desktop install manifest.
+      placeholder: "2.6.6"
+    validations:
+      required: true
+  - type: input
+    id: server-version
+    attributes:
+      label: OpenCode server / CLI version (if different)
+      placeholder: "server 2.6.6, CLI 2.5.1"
+    validations:
+      required: false
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Windows 11, macOS 15, Ubuntu 24.04 ..."
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Installation method
+      options:
+        - opencode plugin add github:sunpole/opencode-ab-lab
+        - Local scripts/install.ps1 or scripts/install.sh
+        - Folder path in "plugins" in opencode.jsonc
+        - Manual copy into ~/.config/opencode/plugins/opencode-ab-lab
+        - Other / not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: arm-state
+    attributes:
+      label: Arm / configuration at the time of the issue
+      options:
+        - Observe only (testedPlugins is empty)
+        - Arm A (without tested plugins)
+        - Arm B (with tested plugins)
+        - Switching between A and B
+        - Not sure
+    validations:
+      required: false
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs or report fragments (redacted)
+      description: Remove tokens, keys, private prompts, local paths, and personal data before pasting. Server log - ~/.local/share/opencode/log/opencode.log (Windows - %USERPROFILE%\.local\share\opencode\log\opencode.log). Data folder - %LOCALAPPDATA%\opencode\opencode-ab-lab on Windows, otherwise $XDG_STATE_HOME/opencode/opencode-ab-lab or ~/.local/state/opencode/opencode-ab-lab.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: I am using the latest release (or the commit is stated above).
+          required: true
+        - label: I removed all secrets, private prompts, and personal data from what I posted.
+          required: true

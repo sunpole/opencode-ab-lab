@@ -1,0 +1,50 @@
+{
+  "name": "opencode-ab-lab",
+  "version": "0.1.0",
+  "description": "AB Lab — OpenCode V2 server plugin for automatic A/B measurement of optimization plugins with local logs and an AI-readable report",
+  "license": "MIT",
+  "author": "Anton Mahomedov (sunpole) (https://github.com/sunpole)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sunpole/opencode-ab-lab.git"
+  },
+  "homepage": "https://github.com/sunpole/opencode-ab-lab#readme",
+  "bugs": {
+    "url": "https://github.com/sunpole/opencode-ab-lab/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "examples",
+    "LICENSE",
+    "CREDITS.md",
+    "CONTRIBUTING.md",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@opencode/plugin": "^2.5.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-desktop",
+    "opencode-v2",
+    "ai-assisted",
+    "a-b-testing",
+    "ab-testing",
+    "benchmarking",
+    "token-usage",
+    "context-optimization",
+    "observability"
+  ]
+}
