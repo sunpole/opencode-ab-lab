@@ -2,6 +2,11 @@
 
 > Разработка велась с помощью ИИ: **DeepSeek V4.1 Flash 1214 (Max)** (`deepseek-v4.1-flash`, reasoning effort `max`). Подробнее — в [CREDITS.md](CREDITS.md).
 
+## 0.2.2 — 2026-12-22
+
+- **Исправлена отрисовка таблицы результатов в панели.** В `ui.text` недопустимо значение `textAlign: "right"` (хост принимает только `start`, `center`, `end`) — из-за этого `renderResult` падал с `textAlign must be start, center or end`. В таблицах A vs B и заголовках колонок теперь `textAlign: "end"`.
+- В mock-проверку GUI добавлена валидация значений enum-свойств (`textAlign`, `align`, `justify`, варианты кнопок/бейджей/табов, tone прогресс-бара) — такие ошибки теперь ловятся до публикации.
+
 ## 0.2.1 — 2026-12-22
 
 - **Исправлено отображение GUI-части в OpenCode Desktop.** RPC-эндпоинт `POST /api/rpc/<rpcId>/<method>` возвращает результат метода в обёртке `{ "output": ... }`; GUI-часть теперь разворачивает `output`, поэтому индикатор `AB Lab · A · …` и боковая панель «AB Lab» появляются в OpenCode Desktop 2.6.6 (раньше отрисовка панели падала с `Cannot read properties of undefined (reading 'tokens')`).

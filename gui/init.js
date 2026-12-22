@@ -475,9 +475,9 @@ module.exports = plugin.defineWindow((ctx) => {
   function metricRow(label, a, b, delta, dcolor) {
     return ui.row({ w: "full", gap: 6, align: "center" }, [
       ui.text(label, { size: 12, color: "text-weak", grow: 1, shrink: true, noWrap: true, truncate: true }),
-      ui.text(a, { size: 12, color: "text-strong", w: 64, textAlign: "right", tabular: true, noWrap: true }),
-      ui.text(b, { size: 12, color: "text-strong", w: 64, textAlign: "right", tabular: true, noWrap: true }),
-      ui.text(delta, { size: 12, color: dcolor || "text-faint", w: 62, textAlign: "right", tabular: true, noWrap: true }),
+      ui.text(a, { size: 12, color: "text-strong", w: 64, textAlign: "end", tabular: true, noWrap: true }),
+      ui.text(b, { size: 12, color: "text-strong", w: 64, textAlign: "end", tabular: true, noWrap: true }),
+      ui.text(delta, { size: 12, color: dcolor || "text-faint", w: 62, textAlign: "end", tabular: true, noWrap: true }),
     ]);
   }
 
@@ -820,9 +820,9 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.col({ w: "full", gap: 4 }, [
         ui.row({ w: "full", gap: 6, align: "center" }, [
           ui.text(I18n.T("res.metric"), { size: 11, color: "text-faint", grow: 1, shrink: true, noWrap: true }),
-          ui.text(I18n.T("res.colA"), { size: 11, color: "text-faint", w: 64, textAlign: "right", noWrap: true }),
-          ui.text(I18n.T("res.colB"), { size: 11, color: "text-faint", w: 64, textAlign: "right", noWrap: true }),
-          ui.text(I18n.T("res.colDelta"), { size: 11, color: "text-faint", w: 62, textAlign: "right", noWrap: true }),
+          ui.text(I18n.T("res.colA"), { size: 11, color: "text-faint", w: 64, textAlign: "end", noWrap: true }),
+          ui.text(I18n.T("res.colB"), { size: 11, color: "text-faint", w: 64, textAlign: "end", noWrap: true }),
+          ui.text(I18n.T("res.colDelta"), { size: 11, color: "text-faint", w: 62, textAlign: "end", noWrap: true }),
         ]),
         metricRow(I18n.T("res.metricTasks"), String(A.tasks || 0), String(B.tasks || 0), "—"),
         metricRow(I18n.T("res.metricTokens"), fmtInt(A.avgTokensPerTask), fmtInt(B.avgTokensPerTask), delta.avgTokensPerTask || "—", deltaColor(delta.avgTokensPerTask)),
