@@ -4,12 +4,11 @@
 
 - Public GitHub repository: <https://github.com/sunpole/opencode-ab-lab> (`main`, MIT License).
 - Releases/tags: `v0.1.0`, `v0.1.1` (single-source versioning and first npm release), `v0.2.0` (GUI panel for OpenCode Desktop + hardened measurement core).
-- npm package: [`opencode-ab-lab@0.2.0`](https://www.npmjs.com/package/opencode-ab-lab) (public, `latest` after the owner runs the 2FA `npm publish`; `0.1.1` was the first npm release).
+- npm package: [`opencode-ab-lab@0.2.0`](https://www.npmjs.com/package/opencode-ab-lab) (public, `latest`; `0.1.1` was the first npm release, `0.2.0` is the current release, installed and verified in a clean isolated profile and in the real OpenCode 2.6.6 profile: `u-ab-lab 0.2.0`).
 - Install with an `opencode` CLI 2.6.6+: `opencode plugin add opencode-ab-lab@0.2.0` (npm) or `opencode plugin add github:sunpole/opencode-ab-lab` (GitHub; pin `#v0.2.0`).
 - Local install scripts: `scripts/install.ps1` (Windows) and `scripts/install.sh` (macOS/Linux) copy the whole package (including `gui/`) to `~/.config/opencode/plugins/opencode-ab-lab` (`%USERPROFILE%\.config\opencode\plugins\opencode-ab-lab` on Windows).
 - Plugin id in OpenCode: `u-ab-lab` (`opencode plugin list`); GUI plugin id: `ab-lab` (contract `1.22`, capability `server-rpc`); RPC id: `u-ab-lab` (`RPC_VERSION = 1`).
-- Verified for 0.2.0: `npm test` 30/30 (+ version check); `npm pack --dry-run`; plugin load from a local path in an isolated profile (OpenCode 2.6.6); RPC `status`, `report`, `saveConfig`, `pause`, `stopExperiment` over HTTP in an isolated profile.
-- Installed and verified from npm for the previous release: `0.1.1` (clean isolated profile, `u-ab-lab 0.1.1`).
+- Verified for 0.2.0: `npm test` 30/30 (+ version check); `npm pack --dry-run` (16 files); plugin load from a local path in an isolated profile (OpenCode 2.6.6); RPC `status`, `report`, `saveConfig`, `pause`, `stopExperiment` over HTTP in an isolated profile (invalid input rejected by the schema); GitHub install (`github:sunpole/opencode-ab-lab#v0.2.0`) and npm install (`opencode-ab-lab@0.2.0`) in clean isolated profiles; GUI code exercised in a mocked Desktop host (indicator, panel, save, pause/resume, rate, stop/start, diagnostics, observe-only, offline error state).
 
 ## Version source of truth
 
