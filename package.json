@@ -1,7 +1,7 @@
 {
   "name": "opencode-ab-lab",
-  "version": "0.2.2",
-  "description": "OpenCode V2 server + GUI plugin for the OpenCode Desktop shell: automatic A/B measurement of optimization plugins with local logs and an AI-readable report",
+  "version": "0.3.0",
+  "description": "OpenCode V2 server + GUI plugin for the OpenCode Desktop shell: automatic A/B measurement of optimization plugins with a desktop panel, CLI, MCP tools, local logs and an AI-readable report",
   "license": "MIT",
   "author": "Anton Mahomedov (sunpole) (https://github.com/sunpole)",
   "repository": {
@@ -13,6 +13,10 @@
     "url": "https://github.com/sunpole/opencode-ab-lab/issues"
   },
   "type": "module",
+  "bin": {
+    "ab-lab": "./bin/ab-lab.mjs",
+    "ab-lab-mcp": "./bin/ab-lab-mcp.mjs"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./gui-experimental": "./gui/plugin.toml",
@@ -21,6 +25,8 @@
   "files": [
     "src",
     "gui",
+    "bin",
+    "docs",
     "examples",
     "LICENSE",
     "CREDITS.md",
@@ -52,6 +58,8 @@
     "benchmarking",
     "token-usage",
     "context-optimization",
-    "observability"
+    "observability",
+    "cli",
+    "mcp"
   ]
 }

@@ -2,6 +2,28 @@
 
 > Разработка велась с помощью ИИ: **DeepSeek V4.1 Flash 1214 (Max)** (`deepseek-v4.1-flash`, reasoning effort `max`). Подробнее — в [CREDITS.md](CREDITS.md).
 
+## 0.3.0 — 2026-12-22
+
+CLI, MCP-сервер и документация API — AB Lab можно быстро тестировать из терминала и использовать ИИ.
+
+### CLI `ab-lab` (bin-точка `ab-lab`, без зависимостей)
+
+- Команды: `status`, `report [--json|--md]`, `config get`, `config set` (`--plugins`, `--block-tokens`, `--block-tasks`, `--start-arm`, `--preview-chars`, `--manage-config`, `--paused`, `--enabled`), `pause`, `resume`, `start`, `stop`, `switch-arm`, `rate <good|bad|1-5>`, `mcp-config`, `mcp`, `help`, `version`.
+- `--project <dir>` (или env `AB_LAB_PROJECT`, по умолчанию cwd) — адресный вызов RPC для нужного проекта через `location[directory]`; `--json` — машиночитаемый вывод для ИИ и скриптов.
+- Сервер OpenCode CLI находит сам: `OPENCODE_SERVER_URL`/`OPENCODE_SERVER_PASSWORD` или `~/.config/opencode/service.json` (порт 28894 по умолчанию); понятные ошибки с подсказками, если сервис не запущен или проект не открыт в OpenCode.
+
+### MCP-сервер `ab-lab-mcp` (stdio, JSON-RPC 2.0, без зависимостей)
+
+- Инструменты: `ab_lab_status`, `ab_lab_report`, `ab_lab_config_get`, `ab_lab_config_set`, `ab_lab_pause`, `ab_lab_resume`, `ab_lab_start`, `ab_lab_stop`, `ab_lab_rate`, `ab_lab_switch_arm`.
+- Параметр `project` (абсолютный путь к папке проекта; по умолчанию `AB_LAB_PROJECT` или cwd); `ab_lab_report` с `markdown: true` возвращает полный `report.md` с промтом для ИИ.
+- Подключение: `ab-lab mcp-config` печатает готовый фрагмент `mcp.servers.ab-lab` для `opencode.jsonc`.
+
+### Документация и тесты
+
+- `docs/API.md`: RPC API (методы, схемы, авторизация, `location[directory]`, примеры curl/PowerShell/JS), CLI, MCP (настройка и инструменты), безопасность.
+- Новый набор тестов `test/cli-mcp.test.mjs`: RPC-клиент против локального mock HTTP-сервера, разбор аргументов и валидация CLI, форматирование, MCP JSON-RPC (`initialize`, `tools/list`, `tools/call`, ошибки), e2e-запуск `bin/ab-lab-mcp.mjs` по stdio и проверка состава пакета.
+- Серверное ядро, GUI-часть и формат данных не менялись (остаются 0.2.2).
+
 ## 0.2.2 — 2026-12-22
 
 - **Исправлена отрисовка таблицы результатов в панели.** В `ui.text` недопустимо значение `textAlign: "right"` (хост принимает только `start`, `center`, `end`) — из-за этого `renderResult` падал с `textAlign must be start, center or end`. В таблицах A vs B и заголовках колонок теперь `textAlign: "end"`.

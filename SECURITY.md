@@ -31,3 +31,14 @@ confirmed.
   (`promptPreviewChars: 0`).
 - A vulnerability report that shows a way to break these limits (for example, writing outside those files or activating
   tested plugins in arm A without a mismatch warning) is in scope.
+
+## CLI, MCP and RPC (0.3.0+)
+
+- `bin/ab-lab.mjs` and `bin/ab-lab-mcp.mjs` have no third-party dependencies; they talk only to the local OpenCode
+  server RPC (`/api/rpc/u-ab-lab/<method>` on `127.0.0.1`, Basic auth `opencode:<service password>`) and never write
+  project files directly.
+- The service password is read from `~/.config/opencode/service.json` (or `OPENCODE_SERVER_PASSWORD`); it is not logged
+  and must not be pasted into issues or chats.
+- MCP tools can change the experiment only on explicit calls, same as the GUI panel and TUI commands
+  (`ab_lab_config_set`, `ab_lab_pause`/`resume`, `ab_lab_stop`, `ab_lab_start`, `ab_lab_rate`, `ab_lab_switch_arm`).
+- Reported issues must include redacted logs only (no `service.json`, tokens, or private prompts).

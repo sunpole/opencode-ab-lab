@@ -3,12 +3,13 @@
 ## Current state (2026-12-22)
 
 - Public GitHub repository: <https://github.com/sunpole/opencode-ab-lab> (`main`, MIT License).
-- Releases/tags: `v0.1.0`, `v0.1.1` (single-source versioning and first npm release), `v0.2.0` (GUI panel for OpenCode Desktop + hardened measurement core).
-- npm package: [`opencode-ab-lab@0.2.0`](https://www.npmjs.com/package/opencode-ab-lab) (public, `latest`; `0.1.1` was the first npm release, `0.2.0` is the current release, installed and verified in a clean isolated profile and in the real OpenCode 2.6.6 profile: `u-ab-lab 0.2.0`).
-- Install with an `opencode` CLI 2.6.6+: `opencode plugin add opencode-ab-lab@0.2.0` (npm) or `opencode plugin add github:sunpole/opencode-ab-lab` (GitHub; pin `#v0.2.0`).
-- Local install scripts: `scripts/install.ps1` (Windows) and `scripts/install.sh` (macOS/Linux) copy the whole package (including `gui/`) to `~/.config/opencode/plugins/opencode-ab-lab` (`%USERPROFILE%\.config\opencode\plugins\opencode-ab-lab` on Windows).
-- Plugin id in OpenCode: `u-ab-lab` (`opencode plugin list`); GUI plugin id: `ab-lab` (contract `1.22`, capability `server-rpc`); RPC id: `u-ab-lab` (`RPC_VERSION = 1`).
-- Verified for 0.2.0: `npm test` 30/30 (+ version check); `npm pack --dry-run` (16 files); plugin load from a local path in an isolated profile (OpenCode 2.6.6); RPC `status`, `report`, `saveConfig`, `pause`, `stopExperiment` over HTTP in an isolated profile (invalid input rejected by the schema); GitHub install (`github:sunpole/opencode-ab-lab#v0.2.0`) and npm install (`opencode-ab-lab@0.2.0`) in clean isolated profiles; GUI code exercised in a mocked Desktop host (indicator, panel, save, pause/resume, rate, stop/start, diagnostics, observe-only, offline error state).
+- Releases/tags: `v0.1.0`, `v0.1.1` (single-source versioning and first npm release), `v0.2.0` (GUI panel for OpenCode Desktop + hardened measurement core), `v0.2.1`, `v0.2.2` (GUI RPC-envelope and `textAlign` fixes), `v0.3.0` (CLI `ab-lab`, MCP server `ab-lab-mcp`, `docs/API.md`).
+- npm package: [`opencode-ab-lab@0.3.0`](https://www.npmjs.com/package/opencode-ab-lab) (public, `latest` after the owner runs the 2FA `npm publish`; `0.3.0` is the current release).
+- Install with an `opencode` CLI 2.6.6+: `opencode plugin add opencode-ab-lab@0.3.0` (npm) or `opencode plugin add github:sunpole/opencode-ab-lab` (GitHub; pin `#v0.3.0`). CLI/MCP: `npm install -g opencode-ab-lab@0.3.0` → `ab-lab ...`, `ab-lab mcp-config`.
+- Local install scripts: `scripts/install.ps1` (Windows) and `scripts/install.sh` (macOS/Linux) copy the whole package (including `gui/`, `bin/`, `docs/`) to `~/.config/opencode/plugins/opencode-ab-lab` (`%USERPROFILE%\.config\opencode\plugins\opencode-ab-lab` on Windows).
+- Plugin id in OpenCode: `u-ab-lab` (`opencode plugin list`); GUI plugin id: `ab-lab` (contract `1.22`, capability `server-rpc`); RPC id: `u-ab-lab` (`RPC_VERSION = 1`); CLI bins: `ab-lab`, `ab-lab-mcp`.
+- Verified for 0.3.0: `npm test` 43/43 (+ version check); `npm pack --dry-run` (24 files); RPC over HTTP against a live OpenCode 2.6.6 server (including `location[directory]`); CLI `ab-lab` against the live server (`status`, `report`, `config`, friendly errors for a project not open in OpenCode); CLI/MCP tests (mock HTTP RPC server, argument validation, MCP JSON-RPC, stdio e2e of `bin/ab-lab-mcp.mjs`); GUI mock host with the real `{ output }` RPC envelope and host enum validation.
+- Verified for 0.2.2 (previous release): plugin load from a local path / npm / GitHub in isolated profiles; RPC `status`, `report`, `saveConfig`, `pause`, `stopExperiment`; real profile updated to `0.2.2`.
 
 ## Version source of truth
 
@@ -30,6 +31,7 @@ Release tags must be `v<version>` and match `package.json` (`version`).
 - [ ] GUI panel in OpenCode Desktop 2.6.6: approve the GUI part (capability `server-rpc`), open the panel from the header indicator, add tested plugins for arm B and save, pause/resume, rate the latest task, copy the report, check the offline/error state.
 - [ ] Real A/B validation: a 10-minute trial per arm with a real OpenCode V2 optimization plugin (for example `opencode-dcp@2.0.6`; V1 plugins such as `@tarquinen/opencode-dcp@3.2.2` depend on `@opencode-ai/plugin` and are not loaded by OpenCode V2), ≥ 3 tasks per arm, confirm that the tested plugin is actually active in arm B and absent in arm A and that switching A↔B works at a new root session; attach an anonymized `report.md`.
 - [ ] Exercise `/ab-status`, `/ab-report`, `/ab-rate`, `/ab-pause`, `/ab-stop` interactively in the OpenCode TUI.
+- [ ] Try the CLI end-to-end on the trial project (`ab-lab status`, `ab-lab config set ...`, `ab-lab report --json`) and the MCP server registered in `opencode.jsonc` (`mcp.servers.ab-lab`).
 - [ ] Confirm compatibility with the then-current OpenCode Desktop release and server plugin API / GUI contract on each release.
 
 ## Release steps

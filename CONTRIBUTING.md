@@ -59,7 +59,10 @@ To test an isolated profile, point `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STAT
 | `src/core.mjs` | Pure logic (no network; only `node:crypto` from Node): JSONC parsing, config normalization, experiments, arm state, event reducer, replay, report builder, readiness/quality, embedded AI analysis prompt |
 | `src/rpc-contract.mjs`, `src/rpc.ts` | RPC contract (id `u-ab-lab`, `RPC_VERSION = 1`): JSON schemas of the methods used by the GUI and typed export `./rpc` |
 | `gui/plugin.toml`, `gui/init.js`, `gui/locales/` | GUI part for OpenCode Desktop (contract `1.22`): header indicator, side panel, en/ru locales; talks to the server only via RPC (`server-rpc` capability) |
-| `test/core.test.mjs` | Deterministic test suite (30 tests, part of `npm test`) |
+| `bin/ab-lab.mjs`, `bin/lib/*` | CLI `ab-lab` and MCP server `ab-lab-mcp` (stdio, JSON-RPC 2.0): RPC client, argument parsing, formatting, tool handlers (zero third-party dependencies) |
+| `docs/API.md` | Reference for the HTTP RPC API, CLI and MCP setup/tools |
+| `test/core.test.mjs` | Deterministic core test suite (30 tests, part of `npm test`) |
+| `test/cli-mcp.test.mjs` | CLI/MCP/RPC-client tests: mock HTTP RPC server, arg parsing, formatting, MCP JSON-RPC and stdio e2e (13 tests) |
 | `examples/ab-lab.example.jsonc` | Example project configuration |
 | `scripts/sync-version.mjs` | Version sync/check; `package.json` is the single source of truth |
 | `scripts/install.ps1`, `scripts/install.sh` | Local install/uninstall helpers (copy the whole package; not shipped in the npm tarball) |
@@ -75,6 +78,7 @@ To test an isolated profile, point `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STAT
   - `<project>/.opencode/opencode.jsonc` carrying the `AB-LAB MANAGED FILE (opencode-ab-lab)` marker, plus its `.bak` backup. A foreign project config must never be overwritten;
   - `<project>/.opencode/ab-lab.jsonc` (and its `.bak`) when the user saves experiment settings via the panel/commands; merge unknown keys instead of dropping them.
 - GUI part (`gui/`): only the `server-rpc` capability, no direct file access, no RPC handlers that touch files outside the locations above. All statistics, config writes and arm switches live in the server part; validate RPC input and keep the RPC contract versioned (`RPC_VERSION`).
+- CLI/MCP (`bin/`): zero third-party dependencies — imports are only `node:` built-ins or relative files, HTTP `fetch` only to the local OpenCode server RPC (no outbound network), no `child_process`. Do not write project files directly from CLI/MCP: everything goes through the same RPC methods. Keep `docs/API.md`, CLI help and MCP tool schemas in sync with RPC changes. Any new RPC method must be added to `src/rpc-contract.mjs`, the server handlers, the CLI/MCP tests, and `docs/API.md`.
 - Keep arm switching on session boundaries; never change the arm of an active session.
 - Keep report warnings honest: small samples, arm/plugin mismatches, unverified arm checks, parallel sessions, mixed models, other experiments and unrated quality must stay visible.
 - Never mix experiments: changing `testedPlugins`/versions starts a new `experimentId`; old tasks stay in history.
@@ -97,7 +101,7 @@ To test an isolated profile, point `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STAT
 
 ## Pull request checklist
 
-- [ ] `npm test` passes (30/30 or more, including the version check).
+- [ ] `npm test` passes (43/43 or more, including the version check).
 - [ ] For user-visible changes: `CHANGELOG.md` section added, version bumped in `package.json`, and `npm run version:sync` run.
 - [ ] Tests added or updated for behavior changes.
 - [ ] Data schema changes (`events.jsonl`, `tasks.jsonl`, `sessions.jsonl`, `state.json`) are backward compatible or documented.
