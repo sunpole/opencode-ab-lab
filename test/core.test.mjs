@@ -841,7 +841,14 @@ test("GUI-манифест и локали: версия, capability server-rpc,
   assert.equal(gui.includes("AB Lab 0.2.x"), false, "в футере загрузки нет устаревшей версии 0.2.x")
   assert.ok(gui.includes("hdr.filter(Boolean)"), "в header row не передаются null-дети")
   assert.ok(gui.includes("status-info-bg"), "плашка observe-only имеет видимый фон")
-  for (const c of ["settings", "controls", "result"]) assert.ok(gui.includes(`feedback("${c}")`), `feedback в карточке ${c}`)
+  for (const c of ["settings", "diag", "quick", "rating"]) assert.ok(gui.includes(`feedback("${c}")`), `feedback рядом с действием ${c}`)
+  // panel is split into tabs for quick orientation: Overview / Result / Settings
+  for (const t of ["tab.overview", "tab.result", "tab.settings"]) assert.ok(gui.includes(`I18n.T("${t}")`), `вкладка ${t}`)
+  assert.ok(gui.includes('ui.tabs({'), "вкладки панели")
+  assert.ok(gui.includes("state.tab"), "состояние активной вкладки")
+  assert.equal(gui.includes("renderControls("), false, "отдельная длинная карточка Controls убрана с обзора")
+  assert.ok(gui.includes("statCol("), "быстрые ключевые цифры в обзоре")
+  assert.ok(gui.includes("armValue("), "пустое плечо показывается как —, а не 0")
 })
 
 test("защита: в исходниках плагина нет сети, запуска процессов и eval; зависимости и файлы пакета корректны", () => {

@@ -1027,7 +1027,7 @@ test("документация: docs/VERIFICATION.md есть и связана 
 test("пакет 0.3.0: bin-точки входа, files, зависимости и документация API", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
   assert.equal(pkg.version, VERSION)
-  assert.deepEqual(pkg.bin, { "ab-lab": "./bin/ab-lab.mjs", "ab-lab-mcp": "./bin/ab-lab-mcp.mjs" })
+  assert.deepEqual(pkg.bin, { "ab-lab": "bin/ab-lab.mjs", "ab-lab-mcp": "bin/ab-lab-mcp.mjs" })
   assert.deepEqual(Object.keys(pkg.dependencies), ["@opencode/plugin"])
   for (const entry of ["src", "gui", "bin", "docs", "examples", "LICENSE", "CREDITS.md", "CONTRIBUTING.md", "README.md", "CHANGELOG.md", "scripts/sync-version.mjs"]) {
     assert.ok(pkg.files.includes(entry), `files включает ${entry}`)

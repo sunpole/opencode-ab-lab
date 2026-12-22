@@ -33,6 +33,7 @@ module.exports = plugin.defineWindow((ctx) => {
     loading: false,
     loadedOnce: false,
     busy: "",
+    tab: "overview",
     actionError: "",
     actionCard: "",
     noticeKey: "",
@@ -234,7 +235,7 @@ module.exports = plugin.defineWindow((ctx) => {
     });
   }
 
-  const ACTION_CARD = { save: "settings", pause: "controls", stop: "controls", start: "controls", switch: "controls", rate: "result" };
+  const ACTION_CARD = { save: "settings", pause: "quick", stop: "quick", start: "quick", switch: "diag", rate: "rating" };
 
   function runAction(name, sessionId, fn, noticeKey) {
     if (state.busy || disposed) return;
@@ -364,6 +365,10 @@ module.exports = plugin.defineWindow((ctx) => {
     } catch {
       /* ignore */
     }
+    if (state.tab !== "overview") {
+      state.tab = "overview";
+      triggerChange();
+    }
     refresh(sid, true);
   }
 
@@ -476,16 +481,32 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.text(text, Object.assign({ size: 11, color: "text-faint", wrap: true }, extra || {}));
   }
 
-  /** Feedback for the card that triggered the action (keeps notices/errors next to the buttons). */
-  function feedback(card) {
+  /** Feedback for the card/block that triggered the action (keeps notices/errors next to the buttons). */
+  function feedback(cardName) {
     const out = [];
-    if (state.actionError && state.actionCard === card) {
+    if (state.actionError && state.actionCard === cardName) {
       out.push(ui.text(I18n.T("error.action", { message: state.actionError }), { size: 11, color: "status-danger", wrap: true }));
     }
-    if (state.noticeKey && state.actionCard === card) {
+    if (state.noticeKey && state.actionCard === cardName) {
       out.push(ui.text(I18n.T(state.noticeKey), { size: 11, color: "status-success", wrap: true }));
     }
     return out;
+  }
+
+  function setTab(tab) {
+    state.tab = tab === "result" ? "result" : tab === "settings" ? "settings" : "overview";
+    triggerChange();
+  }
+
+  function armValue(arm, key, fmt) {
+    return arm && Number(arm.tasks) > 0 ? fmt(arm[key]) : "—";
+  }
+
+  function statCol(label, value, valueColor) {
+    return ui.col({ gap: 2, grow: 1, shrink: true, minW: 0 }, [
+      ui.text(label, { size: 10, color: "text-faint", noWrap: true, truncate: true }),
+      ui.text(value, { size: 13, weight: "semibold", color: valueColor || "text-strong", noWrap: true, tabular: true, truncate: true }),
+    ]);
   }
 
   function metricRow(label, a, b, delta, dcolor) {
@@ -497,64 +518,162 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
-  function renderNow(d, view, sessionId) {
+  function quickButtons(d, view, sessionId) {
+    const busy = !!state.busy;
+    const out = [];
+    const buttons = [];
+    if (!d.enabled) {
+      buttons.push(
+        ui.button({
+          key: "ab-lab:start",
+          text: busy === "start" ? I18n.T("status.loading") : I18n.T("action.start"),
+          variant: "primary",
+          size: "small",
+          disabled: busy,
+          onPress: view.Handler(() => startExperiment(sessionId)),
+        }),
+      );
+    } else {
+      buttons.push(
+        ui.button({
+          key: "ab-lab:pause",
+          text: d.paused ? I18n.T("action.resume") : I18n.T("action.pause"),
+          variant: d.paused ? "primary" : "outline",
+          size: "small",
+          disabled: busy,
+          onPress: view.Handler(() => togglePause(sessionId)),
+        }),
+      );
+    }
+    buttons.push(
+      ui.button({
+        key: "ab-lab:rebuild",
+        text: busy === "report" ? I18n.T("status.loading") : I18n.T("action.rebuild"),
+        icon: "refresh",
+        variant: "outline",
+        size: "small",
+        disabled: busy,
+        onPress: view.Handler(() => refresh(sessionId, true)),
+      }),
+    );
+    if (d.enabled && !state.confirmStop) {
+      buttons.push(
+        ui.button({
+          key: "ab-lab:stop",
+          text: I18n.T("action.stop"),
+          icon: "outline-trash",
+          variant: "ghost",
+          size: "small",
+          disabled: busy,
+          onPress: view.Handler(() => {
+            state.confirmStop = true;
+            triggerChange();
+          }),
+        }),
+      );
+    }
+    out.push(ui.row({ w: "full", gap: 6, align: "center", wrap: true }, buttons));
+    if (d.enabled && state.confirmStop) {
+      out.push(
+        ui.col({ w: "full", gap: 6, pad: 8, radius: 6, fill: "status-warning-bg" }, [
+          ui.text(I18n.T("diag.stopNote"), { size: 11, color: "status-warning", wrap: true }),
+          ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+            ui.button({
+              key: "ab-lab:stop-confirm",
+              text: busy === "stop" ? I18n.T("status.loading") : I18n.T("action.confirmStop"),
+              variant: "danger",
+              size: "small",
+              disabled: busy,
+              onPress: view.Handler(() => stopExperiment(sessionId)),
+            }),
+            ui.button({
+              key: "ab-lab:stop-cancel",
+              text: I18n.T("action.cancel"),
+              variant: "outline",
+              size: "small",
+              disabled: busy,
+              onPress: view.Handler(() => {
+                state.confirmStop = false;
+                triggerChange();
+              }),
+            }),
+          ]),
+        ]),
+      );
+    }
+    return out;
+  }
+
+  function renderOverview(d, view, sessionId) {
     const s = d.summary || {};
+    const A = (s.arms && s.arms.A) || {};
+    const B = (s.arms && s.arms.B) || {};
+    const delta = s.delta || {};
+    const readiness = s.readiness || d.readiness || {};
     const observe = !!(d.experiment && d.experiment.observeOnly);
+    const busy = !!state.busy;
     const collectingText = !d.enabled ? I18n.T("status.stopped") : d.paused ? I18n.T("status.paused") : observe ? I18n.T("status.observe") : I18n.T("status.active");
     const collectingVariant = !d.enabled ? "neutral" : d.paused ? "warning" : observe ? "subtle" : "success";
 
     const kids = [];
 
-    // arm + collection state
-    const armText = d.arm === "A" ? I18n.T("now.armA") : I18n.T("now.armB");
+    // --- Now: arm, state, plugins, progress, quick actions ---
     const armDesc = d.arm === "A" ? I18n.T("now.armADesc") : I18n.T("now.armBDesc");
     kids.push(
       ui.row({ w: "full", gap: 8, align: "center" }, [
         ui.badge({ text: d.arm, variant: d.arm === "B" ? "accent" : "neutral", standard: true }),
         ui.col({ gap: 1, grow: 1, shrink: true, minW: 0 }, [
-          ui.text(I18n.T("now.arm"), { size: 11, color: "text-faint", noWrap: true }),
-          ui.text(armText, { size: 13, weight: "semibold", color: "text-strong", noWrap: true }),
+          ui.text(I18n.T("now.arm") + ": " + d.arm, { size: 12, weight: "semibold", color: "text-strong", noWrap: true, truncate: true }),
           ui.text(armDesc, { size: 11, color: "text-weak", wrap: true }),
         ]),
         ui.badge({ text: collectingText, variant: collectingVariant }),
       ]),
     );
 
-    // actual plugin state
     const actual = d.actual || {};
-    const actualBadge = !actual.known
-      ? { text: I18n.T("now.actualUnknown"), variant: "neutral" }
-      : actual.matched
-        ? { text: I18n.T("now.actualOk"), variant: "success" }
-        : { text: I18n.T("now.actualMismatch"), variant: "danger" };
-    const actualKids = [
-      ui.row({ w: "full", gap: 6, align: "center" }, [
-        ui.text(I18n.T("now.actual"), { size: 11, color: "text-faint", grow: 1, shrink: true, noWrap: true, truncate: true }),
-        ui.badge(actualBadge),
-      ]),
-    ];
-    if (actual.known && !actual.matched) {
-      if (actual.missing && actual.missing.length) actualKids.push(ui.text(I18n.T("now.missing", { list: actual.missing.join(", ") }), { size: 11, color: "status-danger", wrap: true }));
-      if (actual.unexpected && actual.unexpected.length) actualKids.push(ui.text(I18n.T("now.unexpected", { list: actual.unexpected.join(", ") }), { size: 11, color: "status-danger", wrap: true }));
-      if (actual.expectedTested && actual.expectedTested.length) actualKids.push(ui.text(I18n.T("now.expectedList", { list: actual.expectedTested.join(", ") }), { size: 11, color: "text-weak", wrap: true }));
-    }
-    kids.push(ui.col({ w: "full", gap: 3 }, actualKids));
-
-    // experiment + block progress
+    const actualOk = !!actual.known && !!actual.matched;
+    const actualLabel = !actual.known ? I18n.T("now.actualUnknown") : actualOk ? I18n.T("now.actualOk") : I18n.T("now.actualMismatch");
+    const actualVariant = !actual.known ? "neutral" : actualOk ? "success" : "danger";
     const expId = d.experiment && d.experiment.id ? d.experiment.id : I18n.T("now.experimentNone");
-    const expRow = [
-      ui.text(I18n.T("now.experiment") + ": " + expId, { size: 11, color: "text-weak", grow: 1, shrink: true, noWrap: true, truncate: true, mono: !!d.experiment && !!d.experiment.id }),
-    ];
-    if (observe) expRow.push(ui.badge({ text: I18n.T("now.observeBadge"), variant: "subtle" }));
-    kids.push(ui.row({ w: "full", gap: 6, align: "center" }, expRow));
+    const tested = (d.config && d.config.testedPlugins) || [];
+    const testedText = tested.length ? tested.join(", ") : I18n.T("overview.actualNone");
+    kids.push(
+      ui.row({ w: "full", gap: 6, align: "center" }, [
+        ui.text(I18n.T("overview.experiment", { id: expId }) + " · " + I18n.T("overview.plugins", { list: testedText }), {
+          size: 11,
+          color: "text-weak",
+          grow: 1,
+          shrink: true,
+          noWrap: true,
+          truncate: true,
+        }),
+        ui.badge({ text: actualLabel, variant: actualVariant }),
+      ]),
+    );
+    if (actual.known && !actual.matched) {
+      if (actual.missing && actual.missing.length) kids.push(ui.text(I18n.T("now.missing", { list: actual.missing.join(", ") }), { size: 11, color: "status-danger", wrap: true }));
+      if (actual.unexpected && actual.unexpected.length) kids.push(ui.text(I18n.T("now.unexpected", { list: actual.unexpected.join(", ") }), { size: 11, color: "status-danger", wrap: true }));
+    }
 
     if (observe) {
-      kids.push(labelText(I18n.T("block.observeNote"), { color: "text-weak" }));
+      kids.push(
+        ui.col({ w: "full", gap: 6, pad: 8, radius: 6, fill: "status-info-bg" }, [
+          ui.text(I18n.T("overview.observe"), { size: 11, color: "text-weak", wrap: true }),
+          ui.button({
+            key: "ab-lab:goto-settings",
+            text: I18n.T("overview.setup"),
+            variant: "outline",
+            size: "small",
+            disabled: busy,
+            onPress: view.Handler(() => setTab("settings")),
+          }),
+        ]),
+      );
     } else {
-      const blk = d.block;
+      const blk = d.block || {};
       kids.push(
         ui.progressBar({
-          value: Math.min(blk.tokens, blk.blockTokens || 1),
+          value: Math.min(Number(blk.tokens) || 0, blk.blockTokens || 1),
           max: blk.blockTokens || 1,
           tone: blk.tokensPct >= 100 || blk.tasksPct >= 100 ? "warning" : "accent",
           height: 6,
@@ -572,18 +691,17 @@ module.exports = plugin.defineWindow((ctx) => {
           ),
         ]),
       );
+      kids.push(
+        ui.text(I18n.T("overview.blockMeta", { n: (blk.index || 0) + 1, switches: d.switches || 0, time: d.lastEventAt ? timeStr(d.lastEventAt) : "—" }), {
+          size: 10,
+          color: "text-faint",
+          wrap: true,
+        }),
+      );
     }
     if (d.paused) {
       kids.push(ui.col({ w: "full", gap: 4, pad: 8, radius: 6, fill: "status-warning-bg" }, [ui.text(I18n.T("block.pausedNote"), { size: 11, color: "status-warning", wrap: true })]));
     }
-    kids.push(
-      ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
-        ui.text(I18n.T("block.index", { n: d.block.index + 1 }), { size: 11, color: "text-faint", noWrap: true }),
-        ui.text(I18n.T("block.switches", { n: d.switches }), { size: 11, color: "text-faint", noWrap: true }),
-        ui.text(d.lastEventAt ? I18n.T("now.lastEvent", { time: timeStr(d.lastEventAt) }) : I18n.T("now.noEvents"), { size: 11, color: "text-faint", noWrap: true }),
-      ]),
-    );
-
     if (d.toggle && (d.toggle.status === "foreign" || d.toggle.status === "disabled" || d.toggle.status === "error")) {
       const msg =
         d.toggle.status === "foreign"
@@ -594,7 +712,222 @@ module.exports = plugin.defineWindow((ctx) => {
       kids.push(ui.col({ w: "full", gap: 4, pad: 8, radius: 6, fill: "status-warning-bg" }, [ui.text(msg, { size: 11, color: "status-warning", wrap: true })]));
     }
 
-    return card(I18n.T("section.now"), kids);
+    kids.push(...quickButtons(d, view, sessionId));
+    kids.push(...feedback("quick"));
+
+    const nowCard = card(I18n.T("section.now"), kids);
+
+    // --- Quick result ---
+    const rKids = [];
+    const rVariant = readiness.level === "extended" ? "success" : readiness.level === "preliminary" ? "accent" : readiness.level === "first" ? "warning" : "neutral";
+    rKids.push(
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui.text(I18n.T("res.readiness") + ":", { size: 11, color: "text-faint", noWrap: true }),
+        ui.badge({ text: readiness.label || "—", variant: rVariant }),
+      ]),
+    );
+    if (readiness.level === "insufficient") {
+      rKids.push(ui.text(I18n.T("overview.need", { n: readiness.nextLevelAt || 3 }), { size: 11, color: "text-weak", wrap: true }));
+    }
+    rKids.push(
+      ui.row({ w: "full", gap: 10, align: "start" }, [
+        statCol(I18n.T("overview.tasks"), `${Number(A.tasks) || 0} / ${Number(B.tasks) || 0}`),
+        statCol(I18n.T("overview.tokens"), armValue(A, "avgTokensPerTask", fmtInt) + " → " + armValue(B, "avgTokensPerTask", fmtInt)),
+        statCol(I18n.T("overview.delta"), delta.avgTokensPerTask || "—", deltaColor(delta.avgTokensPerTask)),
+      ]),
+    );
+    if (!observe && (!(Number(B.tasks) > 0) || !(Number(A.tasks) > 0))) {
+      rKids.push(ui.text(I18n.T(!(Number(B.tasks) > 0) ? "overview.noB" : "overview.noA"), { size: 11, color: "text-weak", wrap: true }));
+    }
+    const warnings = Array.isArray(s.warnings) ? s.warnings : [];
+    if (warnings.length) {
+      rKids.push(
+        ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+          ui.text(I18n.T("overview.warningsShort", { n: warnings.length }), { size: 11, color: "text-weak", grow: 1, shrink: true, wrap: true }),
+          ui.button({
+            key: "ab-lab:goto-result",
+            text: I18n.T("overview.openResult"),
+            variant: "ghost",
+            size: "small",
+            onPress: view.Handler(() => setTab("result")),
+          }),
+        ]),
+      );
+    }
+    const hasTasks = (Number(s.tasksTotalInExperiment) || 0) > 0;
+    if (hasTasks) {
+      rKids.push(
+        ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+          ui.text(I18n.T("res.rateLast"), { size: 11, color: "text-faint", grow: 1, shrink: true, wrap: true }),
+          ui.button({
+            key: "ab-lab:rate-good",
+            text: I18n.T("action.rateGood"),
+            variant: "outline",
+            size: "small",
+            disabled: busy || !d.enabled,
+            onPress: view.Handler(() => rateLast(sessionId, "good")),
+          }),
+          ui.button({
+            key: "ab-lab:rate-bad",
+            text: I18n.T("action.rateBad"),
+            variant: "outline",
+            size: "small",
+            disabled: busy || !d.enabled,
+            onPress: view.Handler(() => rateLast(sessionId, "bad")),
+          }),
+        ]),
+      );
+    }
+    rKids.push(...feedback("rating"));
+    const resultCard = card(I18n.T("overview.summary"), rKids);
+
+    return ui.col({ w: "full", gap: 10 }, [nowCard, resultCard]);
+  }
+
+  function renderResult(d, view, sessionId) {
+    const s = d.summary || {};
+    const A = (s.arms && s.arms.A) || {};
+    const B = (s.arms && s.arms.B) || {};
+    const delta = s.delta || {};
+    const readiness = s.readiness || d.readiness || {};
+    const observe = !!(d.experiment && d.experiment.observeOnly);
+    const quality = s.quality || { note: "", A: {}, B: {} };
+    const excluded = s.tasksExcluded || { mismatch: 0, unknown: 0, parallel: 0, otherExperiment: 0 };
+    const kids = [];
+
+    if (observe) {
+      kids.push(ui.col({ w: "full", gap: 4, pad: 8, radius: 6, fill: "status-info-bg" }, [ui.text(I18n.T("res.observeOnly"), { size: 11, color: "text-weak", wrap: true })]));
+    }
+
+    const level = readiness.level || "insufficient";
+    const rVariant = level === "extended" ? "success" : level === "preliminary" ? "accent" : level === "first" ? "warning" : "neutral";
+    kids.push(
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui.text(I18n.T("res.readiness") + ":", { size: 11, color: "text-faint", noWrap: true }),
+        ui.badge({ text: readiness.label || "—", variant: rVariant }),
+      ]),
+    );
+    if (readiness.note) kids.push(labelText(readiness.note));
+
+    // table: empty arm values are shown as "—" rather than 0
+    const avgErrors = (arm) => (Number(arm.avgErrorSteps) || 0) + (Number(arm.avgToolErrors) || 0);
+    const errVal = (arm) => {
+      if (!(Number(arm.tasks) > 0)) return "—";
+      const v = avgErrors(arm);
+      return v ? v.toFixed(2).replace(".", ",") : "0";
+    };
+    const val = (arm, key, fmt) => armValue(arm, key, fmt);
+    const pairVal = (arm, expr) => (Number(arm.tasks) > 0 ? expr(arm) : "—");
+    kids.push(
+      ui.col({ w: "full", gap: 4 }, [
+        ui.row({ w: "full", gap: 6, align: "center" }, [
+          ui.text(I18n.T("res.metric"), { size: 11, color: "text-faint", grow: 1, shrink: true, noWrap: true, truncate: true }),
+          ui.text(I18n.T("res.colA"), { size: 11, color: "text-faint", w: 64, textAlign: "end", noWrap: true }),
+          ui.text(I18n.T("res.colB"), { size: 11, color: "text-faint", w: 64, textAlign: "end", noWrap: true }),
+          ui.text(I18n.T("res.colDelta"), { size: 11, color: "text-faint", w: 62, textAlign: "end", noWrap: true }),
+        ]),
+        metricRow(I18n.T("res.metricTasks"), String(A.tasks || 0), String(B.tasks || 0), "—"),
+        metricRow(I18n.T("res.metricTokens"), val(A, "avgTokensPerTask", fmtInt), val(B, "avgTokensPerTask", fmtInt), delta.avgTokensPerTask || "—", deltaColor(delta.avgTokensPerTask)),
+        metricRow(I18n.T("res.metricFresh"), val(A, "avgFreshPerTask", fmtInt), val(B, "avgFreshPerTask", fmtInt), delta.avgFreshPerTask || "—", deltaColor(delta.avgFreshPerTask)),
+        metricRow(I18n.T("res.metricCacheRead"), val(A, "avgCacheRead", fmtInt), val(B, "avgCacheRead", fmtInt), delta.avgCacheRead || "—", deltaColor(delta.avgCacheRead)),
+        metricRow(I18n.T("res.metricLatency"), val(A, "avgLatencyMs", fmtSec), val(B, "avgLatencyMs", fmtSec), delta.avgLatencyMs || "—", deltaColor(delta.avgLatencyMs)),
+        metricRow(I18n.T("res.metricErrors"), errVal(A), errVal(B), "—"),
+        metricRow(I18n.T("res.metricQuality"), pairVal(A, (x) => (x.good || 0) + " / " + (x.bad || 0)), pairVal(B, (x) => (x.good || 0) + " / " + (x.bad || 0)), "—"),
+      ]),
+    );
+
+    const rated = (Number(A.rated) || 0) + (Number(B.rated) || 0);
+    kids.push(ui.text(rated > 0 ? I18n.T("res.qualityRated") + " " + (quality.note || "") : I18n.T("res.qualityNone"), { size: 11, color: "text-weak", wrap: true }));
+
+    const models = Array.isArray(s.models) ? s.models : [];
+    if (models.length > 1) {
+      kids.push(labelText(I18n.T("res.modelsTitle"), { size: 12, color: "text-strong", weight: "semibold" }));
+      for (const m of models) {
+        kids.push(
+          ui.text(
+            I18n.T("res.modelLine", {
+              model: m.model,
+              a: m.tasksA,
+              b: m.tasksB,
+              ta: m.tasksA > 0 ? fmtInt(m.avgTokensPerTaskA) : "—",
+              tb: m.tasksB > 0 ? fmtInt(m.avgTokensPerTaskB) : "—",
+              delta: m.deltaTokensPerTask || "—",
+            }),
+            { size: 11, color: "text-weak", wrap: true },
+          ),
+        );
+      }
+    }
+
+    const excludedTotal = (Number(excluded.mismatch) || 0) + (Number(excluded.unknown) || 0) + (Number(excluded.parallel) || 0) + (Number(excluded.otherExperiment) || 0);
+    if (excludedTotal > 0) {
+      kids.push(
+        ui.text(
+          I18n.T("res.excluded", {
+            mismatch: excluded.mismatch || 0,
+            unknown: excluded.unknown || 0,
+            parallel: excluded.parallel || 0,
+            other: excluded.otherExperiment || 0,
+          }),
+          { size: 11, color: "text-weak", wrap: true },
+        ),
+      );
+    }
+
+    const warnings = Array.isArray(s.warnings) ? s.warnings : [];
+    kids.push(labelText(I18n.T("res.warnings"), { size: 12, color: "text-strong", weight: "semibold" }));
+    if (warnings.length) {
+      for (const w of warnings) kids.push(ui.text("• " + w, { size: 11, color: "text-weak", wrap: true }));
+    } else {
+      kids.push(ui.text(I18n.T("res.noWarnings"), { size: 11, color: "text-weak", wrap: true }));
+    }
+
+    kids.push(
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui.button({
+          key: "ab-lab:copy",
+          text: state.copied ? I18n.T("action.copied") : I18n.T("action.copyReport"),
+          icon: state.copied ? "check" : "copy",
+          variant: "primary",
+          size: "small",
+          disabled: !!state.busy || !(state.report && state.report.markdown),
+          onPress: view.Handler(() => copyReport(sessionId)),
+        }),
+        ui.button({
+          key: "ab-lab:reveal",
+          text: I18n.T("action.reveal"),
+          icon: "folder",
+          variant: "outline",
+          size: "small",
+          disabled: !d.dataDir,
+          onPress: view.Handler(() => {
+            try {
+              if (d.dataDir) System.Reveal(d.dataDir);
+            } catch {
+              /* ignore */
+            }
+          }),
+        }),
+      ]),
+    );
+    if (d.reportPath) kids.push(ui.text(I18n.T("res.footer", { report: d.reportPath }), { size: 10, color: "text-faint", wrap: true, selectable: true }));
+
+    const md = state.report && state.report.markdown ? state.report.markdown : "";
+    kids.push(
+      ui.collapsible(
+        {
+          key: "ab-lab:report-md",
+          title: I18n.T("section.report"),
+          open: state.openReport,
+          ghost: true,
+          size: "small",
+          onToggle: view.Handler(() => toggleReport()),
+        },
+        [md ? ui.markdown({ source: md, size: 12, selectable: true }) : ui.text(I18n.T("res.noReport"), { size: 11, color: "text-weak", wrap: true })],
+      ),
+    );
+
+    return card(I18n.T("section.result"), kids);
   }
 
   function renderSettings(d, view, sessionId) {
@@ -614,16 +947,15 @@ module.exports = plugin.defineWindow((ctx) => {
       }),
     );
     kids.push(labelText(I18n.T("field.pluginsHint")));
-    kids.push(labelText(I18n.T("field.pluginsNote")));
 
     kids.push(
       ui.row({ w: "full", gap: 8, align: "start" }, [
         ui.col({ gap: 3, grow: 1, shrink: true, minW: 0 }, [
-          ui.text(I18n.T("field.blockTokens"), { size: 12, color: "text-strong", weight: "semibold", noWrap: true }),
+          ui.text(I18n.T("field.blockTokens"), { size: 12, color: "text-strong", weight: "semibold", noWrap: true, truncate: true }),
           ui.field({ key: "ab-lab:tokens", editor: tokensEditor, mono: true, disabled: busy }),
         ]),
         ui.col({ gap: 3, grow: 1, shrink: true, minW: 0 }, [
-          ui.text(I18n.T("field.blockTasks"), { size: 12, color: "text-strong", weight: "semibold", noWrap: true }),
+          ui.text(I18n.T("field.blockTasks"), { size: 12, color: "text-strong", weight: "semibold", noWrap: true, truncate: true }),
           ui.field({ key: "ab-lab:tasks", editor: tasksEditor, mono: true, disabled: busy }),
         ]),
       ]),
@@ -677,100 +1009,9 @@ module.exports = plugin.defineWindow((ctx) => {
       ]),
     );
 
-    return card(I18n.T("section.settings"), kids);
-  }
-
-  function renderControls(d, view, sessionId) {
-    const busy = !!state.busy;
     const observe = !!(d.experiment && d.experiment.observeOnly);
-    const kids = [];
-    const buttons = [];
-
-    if (!d.enabled) {
-      kids.push(labelText(I18n.T("diag.stopNote"), { color: "text-weak" }));
-      buttons.push(
-        ui.button({
-          key: "ab-lab:start",
-          text: busy === "start" ? I18n.T("status.loading") : I18n.T("action.start"),
-          variant: "primary",
-          size: "small",
-          disabled: busy,
-          onPress: view.Handler(() => startExperiment(sessionId)),
-        }),
-      );
-    } else {
-      buttons.push(
-        ui.button({
-          key: "ab-lab:pause",
-          text: d.paused ? I18n.T("action.resume") : I18n.T("action.pause"),
-          variant: d.paused ? "primary" : "outline",
-          size: "small",
-          disabled: busy,
-          onPress: view.Handler(() => togglePause(sessionId)),
-        }),
-      );
-    }
-    buttons.push(
-      ui.button({
-        key: "ab-lab:rebuild",
-        text: busy === "report" ? I18n.T("status.loading") : I18n.T("action.rebuild"),
-        icon: "refresh",
-        variant: "outline",
-        size: "small",
-        disabled: busy,
-        onPress: view.Handler(() => refresh(sessionId, true)),
-      }),
-    );
-    if (d.enabled && !state.confirmStop) {
-      buttons.push(
-        ui.button({
-          key: "ab-lab:stop",
-          text: I18n.T("action.stop"),
-          icon: "outline-trash",
-          variant: "ghost",
-          size: "small",
-          disabled: busy,
-          onPress: view.Handler(() => {
-            state.confirmStop = true;
-            triggerChange();
-          }),
-        }),
-      );
-    }
-    kids.push(ui.row({ w: "full", gap: 6, align: "center", wrap: true }, buttons));
-    kids.push(...feedback("controls"));
-
-    if (d.enabled && state.confirmStop) {
-      kids.push(
-        ui.col({ w: "full", gap: 6, pad: 8, radius: 6, fill: "status-warning-bg" }, [
-          ui.text(I18n.T("diag.stopNote"), { size: 11, color: "status-warning", wrap: true }),
-          ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
-            ui.button({
-              key: "ab-lab:stop-confirm",
-              text: busy === "stop" ? I18n.T("status.loading") : I18n.T("action.confirmStop"),
-              variant: "danger",
-              size: "small",
-              disabled: busy,
-              onPress: view.Handler(() => stopExperiment(sessionId)),
-            }),
-            ui.button({
-              key: "ab-lab:stop-cancel",
-              text: I18n.T("action.cancel"),
-              variant: "outline",
-              size: "small",
-              disabled: busy,
-              onPress: view.Handler(() => {
-                state.confirmStop = false;
-                triggerChange();
-              }),
-            }),
-          ]),
-        ]),
-      );
-    }
-
-    // Diagnostics: forced switch
-    const diagKids = [labelText(I18n.T("diag.note"))];
+    const diagKids = [];
+    diagKids.push(labelText(I18n.T("diag.note")));
     diagKids.push(
       ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
         ui.button({
@@ -783,6 +1024,7 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
       ]),
     );
+    diagKids.push(...feedback("diag"));
     kids.push(
       ui.collapsible(
         {
@@ -797,180 +1039,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ),
     );
 
-    return card(I18n.T("section.controls"), kids);
-  }
-
-  function renderResult(d, view, sessionId) {
-    const s = d.summary || {};
-    const A = (s.arms && s.arms.A) || {};
-    const B = (s.arms && s.arms.B) || {};
-    const delta = s.delta || {};
-    const readiness = s.readiness || d.readiness || {};
-    const observe = !!(d.experiment && d.experiment.observeOnly);
-    const quality = s.quality || { note: "", A: {}, B: {} };
-    const excluded = s.tasksExcluded || { mismatch: 0, unknown: 0, parallel: 0, otherExperiment: 0 };
-    const kids = [];
-
-    if (observe) {
-      kids.push(ui.col({ w: "full", gap: 4, pad: 8, radius: 6, fill: "status-info-bg" }, [ui.text(I18n.T("res.observeOnly"), { size: 11, color: "text-weak", wrap: true })]));
-    }
-
-    // readiness
-    const level = readiness.level || "insufficient";
-    const rVariant = level === "extended" ? "success" : level === "preliminary" ? "accent" : level === "first" ? "warning" : "neutral";
-    kids.push(
-      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
-        ui.text(I18n.T("res.readiness") + ":", { size: 11, color: "text-faint", noWrap: true }),
-        ui.badge({ text: readiness.label || "—", variant: rVariant }),
-      ]),
-    );
-    if (readiness.note) kids.push(labelText(readiness.note));
-
-    // table
-    const avgErrors = (arm) => (Number(arm.avgErrorSteps) || 0) + (Number(arm.avgToolErrors) || 0);
-    const errVal = (arm) => {
-      const v = avgErrors(arm);
-      return v ? v.toFixed(2).replace(".", ",") : "0";
-    };
-    kids.push(
-      ui.col({ w: "full", gap: 4 }, [
-        ui.row({ w: "full", gap: 6, align: "center" }, [
-          ui.text(I18n.T("res.metric"), { size: 11, color: "text-faint", grow: 1, shrink: true, noWrap: true, truncate: true }),
-          ui.text(I18n.T("res.colA"), { size: 11, color: "text-faint", w: 64, textAlign: "end", noWrap: true }),
-          ui.text(I18n.T("res.colB"), { size: 11, color: "text-faint", w: 64, textAlign: "end", noWrap: true }),
-          ui.text(I18n.T("res.colDelta"), { size: 11, color: "text-faint", w: 62, textAlign: "end", noWrap: true }),
-        ]),
-        metricRow(I18n.T("res.metricTasks"), String(A.tasks || 0), String(B.tasks || 0), "—"),
-        metricRow(I18n.T("res.metricTokens"), fmtInt(A.avgTokensPerTask), fmtInt(B.avgTokensPerTask), delta.avgTokensPerTask || "—", deltaColor(delta.avgTokensPerTask)),
-        metricRow(I18n.T("res.metricFresh"), fmtInt(A.avgFreshPerTask), fmtInt(B.avgFreshPerTask), delta.avgFreshPerTask || "—", deltaColor(delta.avgFreshPerTask)),
-        metricRow(I18n.T("res.metricCacheRead"), fmtInt(A.avgCacheRead), fmtInt(B.avgCacheRead), delta.avgCacheRead || "—", deltaColor(delta.avgCacheRead)),
-        metricRow(I18n.T("res.metricLatency"), fmtSec(A.avgLatencyMs), fmtSec(B.avgLatencyMs), delta.avgLatencyMs || "—", deltaColor(delta.avgLatencyMs)),
-        metricRow(I18n.T("res.metricErrors"), errVal(A), errVal(B), "—"),
-        metricRow(I18n.T("res.metricQuality"), (A.good || 0) + " / " + (A.bad || 0), (B.good || 0) + " / " + (B.bad || 0), "—"),
-      ]),
-    );
-
-    // quality note + rating buttons
-    const rated = (Number(A.rated) || 0) + (Number(B.rated) || 0);
-    kids.push(ui.text(rated > 0 ? I18n.T("res.qualityRated") + " " + (quality.note || "") : I18n.T("res.qualityNone"), { size: 11, color: "text-weak", wrap: true }));
-    kids.push(...feedback("result"));
-    const hasTasks = (Number(s.tasksTotalInExperiment) || 0) > 0;
-    kids.push(
-      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
-        ui.text(I18n.T("res.rateLast"), { size: 11, color: "text-faint", noWrap: true }),
-        ui.button({
-          key: "ab-lab:rate-good",
-          text: I18n.T("action.rateGood"),
-          variant: "outline",
-          size: "small",
-          disabled: !!state.busy || !hasTasks || !d.enabled,
-          onPress: view.Handler(() => rateLast(sessionId, "good")),
-        }),
-        ui.button({
-          key: "ab-lab:rate-bad",
-          text: I18n.T("action.rateBad"),
-          variant: "outline",
-          size: "small",
-          disabled: !!state.busy || !hasTasks || !d.enabled,
-          onPress: view.Handler(() => rateLast(sessionId, "bad")),
-        }),
-      ]),
-    );
-
-    // per-model breakdown
-    const models = Array.isArray(s.models) ? s.models : [];
-    if (models.length > 1) {
-      kids.push(labelText(I18n.T("res.modelsTitle"), { size: 12, color: "text-strong", weight: "semibold" }));
-      for (const m of models) {
-        kids.push(
-          ui.text(
-            I18n.T("res.modelLine", {
-              model: m.model,
-              a: m.tasksA,
-              b: m.tasksB,
-              ta: fmtInt(m.avgTokensPerTaskA),
-              tb: fmtInt(m.avgTokensPerTaskB),
-              delta: m.deltaTokensPerTask || "—",
-            }),
-            { size: 11, color: "text-weak", wrap: true },
-          ),
-        );
-      }
-    }
-
-    const excludedTotal = (Number(excluded.mismatch) || 0) + (Number(excluded.unknown) || 0) + (Number(excluded.parallel) || 0) + (Number(excluded.otherExperiment) || 0);
-    if (excludedTotal > 0) {
-      kids.push(
-        ui.text(
-          I18n.T("res.excluded", {
-            mismatch: excluded.mismatch || 0,
-            unknown: excluded.unknown || 0,
-            parallel: excluded.parallel || 0,
-            other: excluded.otherExperiment || 0,
-          }),
-          { size: 11, color: "text-weak", wrap: true },
-        ),
-      );
-    }
-
-    // warnings
-    const warnings = Array.isArray(s.warnings) ? s.warnings : [];
-    kids.push(labelText(I18n.T("res.warnings"), { size: 12, color: "text-strong", weight: "semibold" }));
-    if (warnings.length) {
-      for (const w of warnings) kids.push(ui.text("• " + w, { size: 11, color: "text-weak", wrap: true }));
-    } else {
-      kids.push(ui.text(I18n.T("res.noWarnings"), { size: 11, color: "text-weak", wrap: true }));
-    }
-
-    // copy report + reveal
-    kids.push(
-      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
-        ui.button({
-          key: "ab-lab:copy",
-          text: state.copied ? I18n.T("action.copied") : I18n.T("action.copyReport"),
-          icon: state.copied ? "check" : "copy",
-          variant: "primary",
-          size: "small",
-          disabled: !!state.busy || !(state.report && state.report.markdown),
-          onPress: view.Handler(() => copyReport(sessionId)),
-        }),
-        ui.button({
-          key: "ab-lab:reveal",
-          text: I18n.T("action.reveal"),
-          icon: "folder",
-          variant: "outline",
-          size: "small",
-          disabled: !d.dataDir,
-          onPress: view.Handler(() => {
-            try {
-              if (d.dataDir) System.Reveal(d.dataDir);
-            } catch {
-              /* ignore */
-            }
-          }),
-        }),
-      ]),
-    );
-    kids.push(labelText(I18n.T("res.copyHint")));
-    if (d.reportPath) kids.push(ui.text(I18n.T("res.footer", { report: d.reportPath }), { size: 10, color: "text-faint", wrap: true, selectable: true }));
-
-    // full report (collapsible)
-    const md = state.report && state.report.markdown ? state.report.markdown : "";
-    kids.push(
-      ui.collapsible(
-        {
-          key: "ab-lab:report-md",
-          title: I18n.T("section.report"),
-          open: state.openReport,
-          ghost: true,
-          size: "small",
-          onToggle: view.Handler(() => toggleReport()),
-        },
-        [md ? ui.markdown({ source: md, size: 12, selectable: true }) : ui.text(I18n.T("res.noReport"), { size: 11, color: "text-weak", wrap: true })],
-      ),
-    );
-
-    return card(I18n.T("section.result"), kids);
+    return card(I18n.T("section.settings"), kids);
   }
 
   function panelVersion() {
@@ -979,6 +1048,8 @@ module.exports = plugin.defineWindow((ctx) => {
     return [
       changed.Version(),
       formRev,
+      state.tab,
+      state.actionCard,
       I18n.Locale().id,
       t.id,
       t.scheme,
@@ -1011,10 +1082,9 @@ module.exports = plugin.defineWindow((ctx) => {
   function renderPanel(view, sessionId) {
     return view.Memo("ab-lab:panel", panelVersion(), () => {
       const d = state.data;
-      const t = Theme && typeof Theme.Current === "function" ? Theme.Current() : { id: "-", scheme: "-" };
       const rootKids = [];
 
-      // header
+      // header: compact, without repeated subtitle
       const hdr = [
         dot(d ? (!d.enabled ? "text-faint" : d.paused ? "status-warning" : "status-success") : "text-faint", 8),
         ui.text(I18n.T("panel.title"), { size: 14, weight: "semibold", color: "text-strong", noWrap: true }),
@@ -1047,11 +1117,13 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
       ];
       rootKids.push(ui.row({ w: "full", gap: 6, align: "center" }, hdr.filter(Boolean)));
-      rootKids.push(labelText(I18n.T("panel.subtitle")));
 
       // error banner
       if (state.error) {
-        const errKids = [ui.text(I18n.T("error.title"), { size: 12, weight: "semibold", color: "status-danger" }), ui.text(short(state.error, 300), { size: 11, color: "text-weak", wrap: true })];
+        const errKids = [
+          ui.text(I18n.T("error.title"), { size: 12, weight: "semibold", color: "status-danger" }),
+          ui.text(short(state.error, 300), { size: 11, color: "text-weak", wrap: true }),
+        ];
         if (!d) errKids.push(ui.text(I18n.T("error.offlineHint"), { size: 11, color: "text-faint", wrap: true }));
         errKids.push(
           ui.button({
@@ -1072,11 +1144,25 @@ module.exports = plugin.defineWindow((ctx) => {
         return ui.col({ w: "full", gap: 10, pad: 12, fill: "bg-base", scrollY: true }, rootKids);
       }
 
-      rootKids.push(renderNow(d, view, sessionId));
-      rootKids.push(renderSettings(d, view, sessionId));
-      rootKids.push(renderControls(d, view, sessionId));
-      rootKids.push(renderResult(d, view, sessionId));
-      rootKids.push(ui.text("AB Lab " + d.version + " · contract 1.22 · RPC " + RPC_ID + " v" + d.rpcVersion + " · data v" + d.dataVersion, { size: 10, color: "text-faint", wrap: true }));
+      rootKids.push(
+        ui.tabs({
+          items: [
+            { id: "overview", label: I18n.T("tab.overview") },
+            { id: "result", label: I18n.T("tab.result") },
+            { id: "settings", label: I18n.T("tab.settings") },
+          ],
+          value: state.tab,
+          variant: "pill",
+          size: "small",
+          onChange: view.Handler((ev) => setTab(ev && ev.value)),
+        }),
+      );
+
+      if (state.tab === "result") rootKids.push(renderResult(d, view, sessionId));
+      else if (state.tab === "settings") rootKids.push(renderSettings(d, view, sessionId));
+      else rootKids.push(renderOverview(d, view, sessionId));
+
+      rootKids.push(ui.text("AB Lab " + d.version + " · RPC " + RPC_ID + " v" + d.rpcVersion + " · data v" + d.dataVersion, { size: 10, color: "text-faint", wrap: true }));
 
       return ui.col({ w: "full", gap: 10, pad: 12, fill: "bg-base", scrollY: true }, rootKids);
     });
