@@ -12,6 +12,10 @@
 - Automatic arm switching (A without tested plugins / B with them), local logs, readiness warnings and an AI-readable `report.md`.
 - Control via Desktop panel, CLI and MCP; data stays local and small samples are clearly marked «insufficient data».
 
+![AB Lab panel in OpenCode Desktop 2.6.6](https://raw.githubusercontent.com/sunpole/opencode-ab-lab/main/docs/assets/ab-lab-overview-dark.png)
+
+*AB Lab panel in OpenCode Desktop 2.6.6 (dark theme): Overview tab with arm, block progress and summary.*
+
 ## Quick start
 
 ### 1. Install from npm or GitHub

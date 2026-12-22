@@ -1,5 +1,7 @@
 # Media assets — AB Lab
 
+Already captured and used in README: `docs/assets/ab-lab-overview-dark.png` (real OpenCode Desktop 2.6.6, dark theme; Overview tab).
+
 These assets are for GitHub README, npm page and social previews. Screenshots/demo GIFs must be captured from the real plugin in OpenCode Desktop 2.6.6; do not generate fake UI screenshots with AI. Remove personal paths, project names, session titles, prompts, API keys and private data.
 
 ## Needed files
