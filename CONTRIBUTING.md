@@ -103,7 +103,7 @@ To test an isolated profile, point `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STAT
 
 ## Pull request checklist
 
-- [ ] `npm test` passes (53/53 or more, including the version check).
+- [ ] `npm test` passes (53/53 or more, including the version check and the GUI prop guard `pad` instead of `p`).
 - [ ] For user-visible changes: `CHANGELOG.md` section added, version bumped in `package.json`, and `npm run version:sync` run.
 - [ ] Tests added or updated for behavior changes.
 - [ ] Data schema changes (`events.jsonl`, `tasks.jsonl`, `sessions.jsonl`, `state.json`) are backward compatible or documented.

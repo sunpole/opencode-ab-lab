@@ -826,6 +826,10 @@ test("GUI-манифест и локали: версия, capability server-rpc,
   for (const k of literalKeys) assert.ok(en[k], `gui/init.js использует ключ ${k}, но его нет в en.json`)
   for (const m of gui.matchAll(/"((?:notice|error)\.[a-zA-Z]+)"/g)) assert.ok(en[m[1]], `ключ ${m[1]} отсутствует в en.json`)
   assert.ok(gui.includes("RPC_ID = \"u-ab-lab\""))
+  // padding prop is `pad`; unknown keys (like `p`) are ignored by the host, so cards lose padding and content sticks to edges
+  assert.equal(/(?:^|[{,\s])p\s*:\s*\d/.test(gui), false, "в ui.* используется pad, а не p")
+  assert.ok(gui.includes("pad: 10"), "pad у карточек")
+  assert.ok(gui.includes("pad: 12"), "pad у корня панели")
 })
 
 test("защита: в исходниках плагина нет сети, запуска процессов и eval; зависимости и файлы пакета корректны", () => {

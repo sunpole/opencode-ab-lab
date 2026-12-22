@@ -462,7 +462,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // ---------- panel ----------
 
   function card(title, children) {
-    return ui.col({ w: "full", gap: 8, p: 10, radius: 8, fill: "surface-1" }, [
+    return ui.col({ w: "full", gap: 8, pad: 10, radius: 8, fill: "surface-1" }, [
       ui.text(title, { size: 12, weight: "semibold", color: "text-strong", noWrap: true }),
       ...children.filter(Boolean),
     ]);
@@ -558,7 +558,7 @@ module.exports = plugin.defineWindow((ctx) => {
       );
     }
     if (d.paused) {
-      kids.push(ui.col({ w: "full", gap: 4, p: 8, radius: 6, fill: "status-warning-bg" }, [ui.text(I18n.T("block.pausedNote"), { size: 11, color: "status-warning", wrap: true })]));
+      kids.push(ui.col({ w: "full", gap: 4, pad: 8, radius: 6, fill: "status-warning-bg" }, [ui.text(I18n.T("block.pausedNote"), { size: 11, color: "status-warning", wrap: true })]));
     }
     kids.push(
       ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
@@ -575,7 +575,7 @@ module.exports = plugin.defineWindow((ctx) => {
           : d.toggle.status === "disabled"
             ? I18n.T("toggle.disabled")
             : I18n.T("toggle.error", { message: String(d.toggle.message || "") });
-      kids.push(ui.col({ w: "full", gap: 4, p: 8, radius: 6, fill: "status-warning-bg" }, [ui.text(msg, { size: 11, color: "status-warning", wrap: true })]));
+      kids.push(ui.col({ w: "full", gap: 4, pad: 8, radius: 6, fill: "status-warning-bg" }, [ui.text(msg, { size: 11, color: "status-warning", wrap: true })]));
     }
 
     return card(I18n.T("section.now"), kids);
@@ -726,7 +726,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     if (d.enabled && state.confirmStop) {
       kids.push(
-        ui.col({ w: "full", gap: 6, p: 8, radius: 6, fill: "status-warning-bg" }, [
+        ui.col({ w: "full", gap: 6, pad: 8, radius: 6, fill: "status-warning-bg" }, [
           ui.text(I18n.T("diag.stopNote"), { size: 11, color: "status-warning", wrap: true }),
           ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
             ui.button({
@@ -796,7 +796,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const kids = [];
 
     if (observe) {
-      kids.push(ui.col({ w: "full", gap: 4, p: 8, radius: 6, fill: "surface-1" }, [ui.text(I18n.T("res.observeOnly"), { size: 11, color: "text-weak", wrap: true })]));
+      kids.push(ui.col({ w: "full", gap: 4, pad: 8, radius: 6, fill: "surface-1" }, [ui.text(I18n.T("res.observeOnly"), { size: 11, color: "text-weak", wrap: true })]));
     }
 
     // readiness
@@ -1046,13 +1046,13 @@ module.exports = plugin.defineWindow((ctx) => {
             onPress: view.Handler(() => refresh(sessionId, true)),
           }),
         );
-        rootKids.push(ui.col({ w: "full", gap: 6, p: 10, radius: 8, fill: d ? "status-warning-bg" : "status-danger-bg" }, errKids));
+        rootKids.push(ui.col({ w: "full", gap: 6, pad: 10, radius: 8, fill: d ? "status-warning-bg" : "status-danger-bg" }, errKids));
       }
 
       if (!d || !d.block || !d.config) {
         if (!state.error) rootKids.push(ui.text(I18n.T("status.loading"), { size: 12, color: "text-weak" }));
         rootKids.push(ui.text("AB Lab 0.2.x · contract 1.22 · RPC " + RPC_ID, { size: 10, color: "text-faint", wrap: true }));
-        return ui.col({ w: "full", gap: 10, p: 12, fill: "bg-base", scrollY: true }, rootKids);
+        return ui.col({ w: "full", gap: 10, pad: 12, fill: "bg-base", scrollY: true }, rootKids);
       }
 
       rootKids.push(renderNow(d, view, sessionId));
@@ -1061,7 +1061,7 @@ module.exports = plugin.defineWindow((ctx) => {
       rootKids.push(renderResult(d, view, sessionId));
       rootKids.push(ui.text("AB Lab " + d.version + " · contract 1.22 · RPC " + RPC_ID + " v" + d.rpcVersion + " · data v" + d.dataVersion, { size: 10, color: "text-faint", wrap: true }));
 
-      return ui.col({ w: "full", gap: 10, p: 12, fill: "bg-base", scrollY: true }, rootKids);
+      return ui.col({ w: "full", gap: 10, pad: 12, fill: "bg-base", scrollY: true }, rootKids);
     });
   }
 
