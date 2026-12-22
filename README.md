@@ -1,8 +1,16 @@
 # AB Lab
 
+[![npm](https://img.shields.io/npm/v/opencode-ab-lab.svg)](https://www.npmjs.com/package/opencode-ab-lab) [![license: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![tests](https://img.shields.io/badge/tests-59%2F59-brightgreen)](PUBLISHING.md)
+
 **An unofficial server + GUI plugin for OpenCode V2 / OpenCode Desktop** (`opencode-ab-lab`) — automatically compares work without optimization plugins (arm A) and with them (arm B) during normal use, stores local logs, and writes an AI-readable report. The server part runs in the OpenCode server that serves OpenCode Desktop (the OpenCode CLI connected to that server loads it as well); the GUI part adds an indicator and a side panel to OpenCode Desktop. OpenCode and OpenCode Desktop are developed by the OpenCode team ([opencode.ai](https://opencode.ai)); this plugin is not affiliated with or endorsed by the OpenCode team.
 
-**Status:** public repository, version 0.3.5, MIT License. npm publication: 0.3.4 is the latest published release; 0.3.5 is prepared and pending publication. Automated tests: 59/59 pass (`npm test`); detailed verification results are in [docs/VERIFICATION.md](docs/VERIFICATION.md). Version 0.2.0 added the OpenCode Desktop GUI panel (contract `1.22`) and hardened the measurement core (experiments, exclusion of unreliable tasks, task-count threshold, quality rating); version 0.3.0 added the `ab-lab` CLI, the `ab-lab-mcp` MCP server and `docs/API.md`; version 0.3.2 fixed what live checks and the Desktop screenshot revealed: cross-project event leakage (each AB Lab instance now records only sessions of its own project folder) and missing card/panel padding in the GUI (the invalid `p` prop was replaced with `pad`); version 0.3.3 finishes the GUI design audit (visible info box in observe-only mode, action feedback shown in the card where the button was pressed, stale “0.2.x” footer removed, truncation for flexible row labels, progress warning on the task threshold) and stops showing a misleading −100% B−A delta when one arm has no tasks yet; version 0.3.4 reorganizes the panel into three tabs (Overview / Result / Settings) so the overview is a compact, scannable status + key numbers + actions + rating screen instead of a long text wall; version 0.3.5 hardens state writes (`.bak` backup, fallback write check, restore from `state.json.bak` if the main state is corrupted) and fixes the GUI project-switch race where an action started in the previous project could overwrite the new project's panel. A full arm switch A↔B with a real optimization plugin and the interactive checks in Desktop/TUI are still to be validated manually (see Known validation limits).
+**Status:** public repository, version 0.3.5, MIT License. npm publication: 0.3.5 is the current published release (`latest`); CLI/MCP are updated to 0.3.5. Automated tests: 59/59 pass (`npm test`); live lab smoke test A=1/B=1 with `opencode-dcp@2.0.6` is recorded in [docs/LAB_TEST.md](docs/LAB_TEST.md). Full multi-task A/B (3+ tasks per arm), complete visual Desktop confirmation and interactive TUI commands remain pending.
+
+## Why use it
+
+- Measure whether an optimization plugin (for example `opencode-dcp`) really saves tokens on *your* real projects instead of trusting benchmarks.
+- Automatic arm switching (A without tested plugins / B with them), local logs, readiness warnings and an AI-readable `report.md`.
+- Control via Desktop panel, CLI and MCP; data stays local and small samples are clearly marked «insufficient data».
 
 ## Quick start
 
@@ -11,7 +19,7 @@
 Requires OpenCode Desktop 2.6.6+ for the GUI panel (GUI plugin contract `1.22`) and OpenCode 2.6.6+ with the server plugin API 2.5+ for the server part:
 
 ```sh
-opencode plugin add opencode-ab-lab@0.3.5     # from npm (pending 0.3.5 publication; npm latest is 0.3.4)
+opencode plugin add opencode-ab-lab@0.3.5     # from npm (current release)
 opencode plugin add github:sunpole/opencode-ab-lab   # or directly from GitHub
 ```
 
@@ -70,7 +78,7 @@ Besides the panel and TUI commands, AB Lab can be driven from a terminal or by a
 - **CLI `ab-lab`** (installed with the package; no dependencies):
 
   ```sh
-  npm install -g opencode-ab-lab@0.3.5   # 0.3.5 is pending publication; npm latest is 0.3.4
+  npm install -g opencode-ab-lab@0.3.5   # current release
   ab-lab status
   ab-lab config set --plugins opencode-dcp@2.0.6 --block-tasks 1 --start-arm A
   ab-lab report --json      # machine-readable summary; --md for the full report.md
@@ -184,7 +192,7 @@ Versioning: `package.json` is the single source of truth. After adding a `CHANGE
 
 - **Verified:** 59/59 deterministic tests (including GUI guards: `pad` instead of `p`, `status-info-bg` for the observe-only box, contextual `feedback` in `quick`/`rating`/`settings`/`diag`, `hdr.filter(Boolean)`, no stale `0.2.x` footer, three tabs `tab.overview`/`tab.result`/`tab.settings`, `statCol`/`armValue`, no old `renderControls`, project-switch race mock test; subscription-race mock test (CASE-0027: event subscription starts before setup awaits and the first root session is captured while foreign sessions are ignored); fs-store backup/recovery and simulated fallback crash tests; project isolation; report delta is “—” when one arm has no tasks); live checks of 0.3.0 on OpenCode 2.6.6; 0.3.4 published, installed globally, loaded in the real profile after `POST /api/location/reload` (`u-ab-lab 0.3.4`, `{server, rpc, gui}` active), CLI `0.3.4`, MCP stdio `ab-lab-mcp 0.3.4` with 10 tools; live project isolation on the multi-project profile: a new headless session in `ab-iso-check-034` was recorded only in that project's data folder (0 new events in 058/059/akits/installers/sovet/ab-trial); a mocked UI-host render pass of the 0.3.4 panel (Overview/Result/Settings, observe-only 28/0, configured 3/3, offline) with no null children or errors; detailed record and remaining manual checks in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 - **GUI panel:** RPC envelope unwrapping and host enum validation were fixed in 0.2.1/0.2.2; 0.3.2 replaced the invalid `p` prop with `pad`; 0.3.3 completed the design audit (visible observe-only info box, contextual action notices/errors, no stale loading footer, truncation in narrow rows, progress warning when the task threshold is reached); 0.3.4 reorganizes the panel into Overview / Result / Settings tabs with a compact Summary card. Visual confirmation in OpenCode Desktop 2.6.6 after installing 0.3.4 is still to be done by the user.
-- **Not verified yet against a real optimization plugin:** an actual A↔B switch in a normal project (tested plugin loading/unloading after the managed config rewrite). The 0.3.0 trial in `F:\SYSTEM_DATA_WIN11\Temp\opencode\ab-trial` was invalidated by the cross-project event leak (a session from another folder was counted); a clean trial project `F:\SYSTEM_DATA_WIN11\Temp\opencode\ab-trial-v2` is prepared for 0.3.4. The switch to arm B and actual plugin load in arm B are still unconfirmed. Status: IN PROGRESS / UNKNOWN. See [docs/VERIFICATION.md](docs/VERIFICATION.md).
+- **Live A/B validation (partial):** the mechanics passed the recorded smoke test with `opencode-dcp@2.0.6` (A=1, B=1, DCP active only in B, both tasks included; see [docs/LAB_TEST.md](docs/LAB_TEST.md)). A full multi-task A/B (3+ tasks per arm), quality ratings and complete visual Desktop confirmation are still pending; the real A/B trial in a normal project is not yet statistically meaningful.
 - `/ab-status`, `/ab-report`, `/ab-rate`, `/ab-pause`, `/ab-stop` are registered by the plugin but were not exercised interactively in the TUI at release time.
 - Tasks differ in complexity and length; the report is an observational A/B comparison and includes warnings for small samples, mixed models, invalid-arm tasks and unrated quality. It does not prove that a plugin helps or hurts.
 - Only the OpenCode V2 plugin APIs are supported (V1 plugins are not). Internal OpenCode 2.5.x/2.6.x event names are used (`session.execution.*`, `session.step.*`, `session.inbox.enqueued`); future OpenCode releases may change them, and there is no separate compatibility indicator yet (the status shows `lastEventAt` and the actual-plugin badge).
@@ -206,7 +214,7 @@ Versioning: `package.json` is the single source of truth. After adding a `CHANGE
 
 **Неофициальный серверный + GUI-плагин для OpenCode V2 / OpenCode Desktop** (`opencode-ab-lab`) — во время обычной работы автоматически сравнивает режим без плагинов оптимизации (плечо A) и с ними (плечо B), пишет локальные логи и отчёт для ИИ-анализа. Серверная часть работает в сервере OpenCode, который обслуживает OpenCode Desktop (CLI OpenCode, подключённый к этому серверу, тоже его загружает); GUI-часть добавляет индикатор и боковую панель в OpenCode Desktop. OpenCode и OpenCode Desktop развивает команда OpenCode ([opencode.ai](https://opencode.ai)); это неофициальный общественный плагин, не связанный с командой OpenCode и не одобренный ею.
 
-**Состояние:** публичный репозиторий, версия 0.3.5, лицензия MIT. В npm опубликована версия 0.3.4; 0.3.5 подготовлена и ждёт публикации. Автотесты: 59/59 проходят (`npm test`); подробные результаты проверок — в [docs/VERIFICATION.md](docs/VERIFICATION.md). Версия 0.2.0 добавила GUI-панель OpenCode Desktop (contract `1.22`) и усилила измерительное ядро (эксперименты, исключение недостоверных задач, порог по задачам, оценка качества); версия 0.3.0 добавила CLI `ab-lab`, MCP-сервер `ab-lab-mcp` и `docs/API.md`; версия 0.3.2 исправила то, что нашли живые проверки и скриншот Desktop: утечку событий между проектами (каждый экземпляр AB Lab теперь записывает только сессии своей папки проекта) и пропавшие отступы карточек/панели в GUI (несуществующий prop `p` заменён на `pad`); версия 0.3.3 завершает аудит дизайна GUI (видимая информационная плашка в режиме наблюдения, уведомления/ошибки в карточке, где нажали кнопку, убран устаревший футер «0.2.x», обрезка длинных подписей в строках, предупреждение прогресс-бара при достижении порога задач) и убирает ложную дельту −100% B−A, когда задачи есть только в одном плече; версия 0.3.4 перестраивает панель в три вкладки («Обзор / Результат / Настройки»): обзор — компактный экран со статусом, ключевыми цифрами, быстрыми действиями и оценкой вместо длинной стены текста; версия 0.3.5 укрепляет запись состояния (резервная `.bak`, проверка чтением после запасной записи, восстановление из `state.json.bak` при повреждении основного файла) и исправляет гонку GUI при переключении проекта, когда ответ действия из прошлого проекта мог затереть панель нового; в 0.3.5 также исправлена гонка подписки на события (CASE-0027): подписка стартует до первых `await` setup и первая сессия после открытия location не теряется. Полное переключение A↔B с настоящим плагином оптимизации и интерактивные проверки в Desktop/TUI ещё предстоит проверить вручную (см. «Известные ограничения проверки»).
+**Состояние:** публичный репозиторий, версия 0.3.5, лицензия MIT. В npm опубликована версия 0.3.5 (`latest`); CLI/MCP обновлены до 0.3.5. Автотесты: 59/59 проходят (`npm test`); живой лабораторный smoke-тест A=1/B=1 с `opencode-dcp@2.0.6` записан в [docs/LAB_TEST.md](docs/LAB_TEST.md). Полный A/B на 3+ задачи на плечо, полная визуальная проверка Desktop и интерактивные TUI-команды ещё впереди.
 
 ## Быстрая установка
 
@@ -215,7 +223,7 @@ Versioning: `package.json` is the single source of truth. After adding a `CHANGE
 Нужен OpenCode Desktop 2.6.6+ для GUI-панели (GUI-контракт `1.22`) и OpenCode 2.6.6+ с серверным plugin API 2.5+ для серверной части:
 
 ```sh
-opencode plugin add opencode-ab-lab@0.3.5     # из npm (0.3.5 готовится к публикации; в npm latest — 0.3.4)
+opencode plugin add opencode-ab-lab@0.3.5     # из npm (текущий релиз)
 opencode plugin add github:sunpole/opencode-ab-lab   # или напрямую с GitHub
 ```
 
@@ -274,7 +282,7 @@ GUI-часть (`gui/`) общается с серверной частью то
 - **CLI `ab-lab`** (ставится вместе с пакетом, без зависимостей):
 
   ```sh
-  npm install -g opencode-ab-lab@0.3.5   # 0.3.5 готовится к публикации; в npm latest — 0.3.4
+  npm install -g opencode-ab-lab@0.3.5   # текущий релиз
   ab-lab status
   ab-lab config set --plugins opencode-dcp@2.0.6 --block-tasks 1 --start-arm A
   ab-lab report --json      # машиночитаемая сводка; --md — полный report.md
@@ -403,5 +411,5 @@ npm test
 - **Разработка с помощью ИИ:** **DeepSeek V4.1 Flash 1214 (Max)** (`deepseek-v4.1-flash`, reasoning effort `max`) — см. [CREDITS.md](CREDITS.md).
 - **Лицензия:** [MIT](LICENSE). Сопровождающий: [@sunpole](https://github.com/sunpole).
 - **Безопасность:** [SECURITY.md](SECURITY.md). Чек-лист релиза: [PUBLISHING.md](PUBLISHING.md).
-- **Пакет опубликован в npm:** версия 0.3.4 — текущий `latest`; 0.3.5 подготовлена в локальной ветке и ждёт публикации.
+- **Пакет опубликован в npm:** версия 0.3.5 — текущий `latest`; CLI/MCP обновлены до 0.3.5; живой smoke-тест A/B записан в [docs/LAB_TEST.md](docs/LAB_TEST.md).
 - Версии: единственный источник — `package.json`; `npm run version:sync` обновляет `src/core.mjs`, `VERSION.txt` и ссылки в README, `npm test` проверяет согласованность (подробнее — в [CONTRIBUTING.md](CONTRIBUTING.md)).

@@ -1,7 +1,7 @@
 {
   "name": "opencode-ab-lab",
   "version": "0.3.5",
-  "description": "OpenCode V2 server + GUI plugin for the OpenCode Desktop shell: automatic A/B measurement of optimization plugins with a desktop panel, CLI, MCP tools, local logs and an AI-readable report",
+  "description": "OpenCode V2 A/B testing lab for optimization plugins: automatic arm switching, local token/step/latency logs, AI-readable report, CLI and MCP",
   "license": "MIT",
   "author": "Anton Mahomedov (sunpole) (https://github.com/sunpole)",
   "repository": {
@@ -52,14 +52,21 @@
     "opencode-plugin",
     "opencode-desktop",
     "opencode-v2",
+    "gui-plugin",
+    "desktop-plugin",
+    "opencode-go",
     "ai-assisted",
     "a-b-testing",
     "ab-testing",
     "benchmarking",
-    "token-usage",
+    "llm-evaluation",
     "context-optimization",
+    "context-pruning",
+    "token-usage",
     "observability",
+    "local-first",
     "cli",
-    "mcp"
+    "mcp-server",
+    "developer-tools"
   ]
 }
