@@ -103,7 +103,7 @@ To test an isolated profile, point `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STAT
 
 ## Pull request checklist
 
-- [ ] `npm test` passes (53/53 or more, including the version check and the GUI prop guard `pad` instead of `p`).
+- [ ] `npm test` passes (59/59 or more, including the version check and the GUI prop guard `pad` instead of `p`).
 - [ ] For user-visible changes: `CHANGELOG.md` section added, version bumped in `package.json`, and `npm run version:sync` run.
 - [ ] Tests added or updated for behavior changes.
 - [ ] Data schema changes (`events.jsonl`, `tasks.jsonl`, `sessions.jsonl`, `state.json`) are backward compatible or documented.
@@ -112,6 +112,13 @@ To test an isolated profile, point `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STAT
 - [ ] No secrets, no private prompts, no unrelated formatting churn.
 - [ ] Manual check described (or explicitly not performed, with reason).
 - [ ] I agree my contributions are licensed under the MIT License.
+
+## Contacts and standard
+
+- Questions and ideas: GitHub Issues; Telegram [@uNewsLog](https://t.me/uNewsLog).
+- Security reports: follow [SECURITY.md](SECURITY.md).
+- Maintainer: [@sunpole](https://github.com/sunpole).
+- Presentation/release rules: [docs/PLUGIN_STANDARD.md](docs/PLUGIN_STANDARD.md).
 
 ## License
 

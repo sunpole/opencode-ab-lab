@@ -1,6 +1,6 @@
 # AB Lab
 
-[![npm](https://img.shields.io/npm/v/opencode-ab-lab.svg)](https://www.npmjs.com/package/opencode-ab-lab) [![license: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![tests](https://img.shields.io/badge/tests-59%2F59-brightgreen)](PUBLISHING.md)
+[![npm](https://img.shields.io/npm/v/opencode-ab-lab.svg)](https://www.npmjs.com/package/opencode-ab-lab) [![license: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![tests](https://img.shields.io/badge/tests-59%2F59-brightgreen)](PUBLISHING.md) [![Telegram](https://img.shields.io/badge/Telegram-@uNewsLog-26A5E4?logo=telegram&logoColor=white)](https://t.me/uNewsLog)
 
 **An unofficial server + GUI plugin for OpenCode V2 / OpenCode Desktop** (`opencode-ab-lab`) — automatically compares work without optimization plugins (arm A) and with them (arm B) during normal use, stores local logs, and writes an AI-readable report. The server part runs in the OpenCode server that serves OpenCode Desktop (the OpenCode CLI connected to that server loads it as well); the GUI part adds an indicator and a side panel to OpenCode Desktop. OpenCode and OpenCode Desktop are developed by the OpenCode team ([opencode.ai](https://opencode.ai)); this plugin is not affiliated with or endorsed by the OpenCode team.
 
@@ -417,3 +417,16 @@ npm test
 - **Безопасность:** [SECURITY.md](SECURITY.md). Чек-лист релиза: [PUBLISHING.md](PUBLISHING.md).
 - **Пакет опубликован в npm:** версия 0.3.5 — текущий `latest`; CLI/MCP обновлены до 0.3.5; живой smoke-тест A/B записан в [docs/LAB_TEST.md](docs/LAB_TEST.md).
 - Версии: единственный источник — `package.json`; `npm run version:sync` обновляет `src/core.mjs`, `VERSION.txt` и ссылки в README, `npm test` проверяет согласованность (подробнее — в [CONTRIBUTING.md](CONTRIBUTING.md)).
+
+---
+
+## OpenCode plugins by sunpole
+
+| Plugin | What it does |
+|---|---|
+| [Model Health](https://github.com/sunpole/opencode-model-health) | Live model health, prices and availability in an OpenCode Desktop side panel |
+| [Go Usage Pin](https://github.com/sunpole/opencode-go-usage-pin) | Pinned OpenCode Go limits (5h / weekly / monthly) with accurate alerts |
+| [AB Lab](https://github.com/sunpole/opencode-ab-lab) | A/B test OpenCode optimization plugins on your real projects |
+| [Prompt Fixer](https://github.com/sunpole/opencode-prompt-fixer) | Proofreads Russian prompts — typos, keyboard layout, punctuation — before sending |
+
+**Contacts:** GitHub Issues in this repository · Telegram [@uNewsLog](https://t.me/uNewsLog) · Maintainer [@sunpole](https://github.com/sunpole) · [Plugin standard](docs/PLUGIN_STANDARD.md)
