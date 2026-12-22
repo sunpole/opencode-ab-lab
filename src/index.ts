@@ -74,6 +74,27 @@ function errMsg(e) {
 export default Plugin.define({
   id: "u-ab-lab",
   async setup(ctx) {
+    // Подписка на события должна начаться до первых await setup: иначе первая сессия,
+    // созданная сразу после открытия/перезагрузки location, теряется (CASE-0027).
+    const controller = new AbortController()
+    const earlyEvents = []
+    let eventSink = (event) => { earlyEvents.push(event) }
+    let eventLoopStarted = false
+    function startEventPump() {
+      if (eventLoopStarted) return
+      eventLoopStarted = true
+      void (async () => {
+        try {
+          for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+            eventSink(event)
+          }
+        } catch (e) {
+          if (!controller.signal.aborted) console.error(PREFIX, "subscription error:", errMsg(e))
+        }
+      })()
+    }
+    startEventPump()
+
     const projectDir = ctx.location && ctx.location.directory ? ctx.location.directory : process.cwd()
     const cfgFile = path.join(projectDir, ".opencode", "ab-lab.jsonc")
 
@@ -168,8 +189,6 @@ export default Plugin.define({
 
     let toggle = { status: "no-tested-plugins" }
     let queue = Promise.resolve()
-    const controller = new AbortController()
-    let eventLoopStarted = false
     let rpcRegistration = null
     let commandRegistration = null
     const pendingSteps = new Map()
@@ -643,23 +662,28 @@ export default Plugin.define({
       }
     }
 
-    function startEvents() {
-      if (eventLoopStarted || stopped || !config.enabled) return
-      eventLoopStarted = true
-      void (async () => {
-        try {
-          for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-            try {
-              await enqueue(() => handleEvent(event))
-            } catch (e) {
-              console.error(PREFIX, "event error:", errMsg(e))
+    let eventsActivated = false
+    async function activateEvents() {
+      if (eventsActivated) return
+      eventsActivated = true
+      const backlog = earlyEvents.splice(0, earlyEvents.length)
+      const backlogDone = backlog.length
+        ? enqueue(async () => {
+            for (const event of backlog) {
+              try {
+                await handleEvent(event)
+              } catch (e) {
+                console.error(PREFIX, "event error:", errMsg(e))
+              }
             }
-          }
-        } catch (e) {
-          if (!controller.signal.aborted) console.error(PREFIX, "subscription error:", errMsg(e))
-        }
-      })()
+          })
+        : Promise.resolve()
+      eventSink = (event) => {
+        void enqueue(() => handleEvent(event)).catch((e) => console.error(PREFIX, "event error:", errMsg(e)))
+      }
+      await backlogDone
     }
+    await activateEvents()
 
     async function applyConfigUpdate(next, at = Date.now()) {
       const prevExp = state.experimentId ?? experimentIdFor(config)
@@ -677,7 +701,6 @@ export default Plugin.define({
         await rawAppend({ t: at, type: "experiment.start", experimentId: nextExp, testedPlugins: [...config.testedPlugins], arm: state.arm })
         await syncConfig(state.arm)
         await saveState(at)
-        if (config.enabled) startEvents()
         await writeOutputs(at)
         return
       }
@@ -692,7 +715,6 @@ export default Plugin.define({
       if (wasStopped && config.enabled) {
         await syncConfig(state.arm)
         await saveState(at)
-        startEvents()
         await writeOutputs(at)
         return
       }
@@ -928,7 +950,6 @@ export default Plugin.define({
     if (config.enabled) {
       await syncConfig(state.arm).catch((e) => console.error(PREFIX, "sync error:", errMsg(e)))
       if (events.length) await writeOutputs().catch((e) => console.error(PREFIX, "report error:", errMsg(e)))
-      startEvents()
       console.log(PREFIX, `v${VERSION} loaded for ${projectDir} · arm=${state.arm} · exp=${state.experimentId || "observe"} · data=${dir}`)
     } else {
       await syncConfig("A").catch((e) => console.error(PREFIX, "sync error:", errMsg(e)))
