@@ -2,7 +2,7 @@
 
 **An unofficial server + GUI plugin for OpenCode V2 / OpenCode Desktop** (`opencode-ab-lab`) — automatically compares work without optimization plugins (arm A) and with them (arm B) during normal use, stores local logs, and writes an AI-readable report. The server part runs in the OpenCode server that serves OpenCode Desktop (the OpenCode CLI connected to that server loads it as well); the GUI part adds an indicator and a side panel to OpenCode Desktop. OpenCode and OpenCode Desktop are developed by the OpenCode team ([opencode.ai](https://opencode.ai)); this plugin is not affiliated with or endorsed by the OpenCode team.
 
-**Status:** public repository, version 0.3.0, MIT License. Published on npm as [`opencode-ab-lab@0.3.0`](https://www.npmjs.com/package/opencode-ab-lab). Automated tests: 43/43 pass (`npm test`). Version 0.2.0 added the OpenCode Desktop GUI panel (contract `1.22`) and hardened the measurement core (experiments, exclusion of unreliable tasks, task-count threshold, quality rating); version 0.3.0 adds the `ab-lab` CLI, the `ab-lab-mcp` MCP server and `docs/API.md`. A full arm switch A↔B with a real optimization plugin and the interactive checks in Desktop/TUI are still to be validated manually (see Known validation limits).
+**Status:** public repository, version 0.3.1, MIT License. Published on npm as [`opencode-ab-lab@0.3.1`](https://www.npmjs.com/package/opencode-ab-lab). Automated tests: 53/53 pass (`npm test`); detailed verification results are in [docs/VERIFICATION.md](docs/VERIFICATION.md). Version 0.2.0 added the OpenCode Desktop GUI panel (contract `1.22`) and hardened the measurement core (experiments, exclusion of unreliable tasks, task-count threshold, quality rating); version 0.3.0 added the `ab-lab` CLI, the `ab-lab-mcp` MCP server and `docs/API.md`; version 0.3.1 fixes cross-project event leakage found during live checks (each AB Lab instance now records only sessions of its own project folder). A full arm switch A↔B with a real optimization plugin and the interactive checks in Desktop/TUI are still to be validated manually (see Known validation limits).
 
 ## Quick start
 
@@ -11,11 +11,11 @@
 Requires OpenCode Desktop 2.6.6+ for the GUI panel (GUI plugin contract `1.22`) and OpenCode 2.6.6+ with the server plugin API 2.5+ for the server part:
 
 ```sh
-opencode plugin add opencode-ab-lab@0.3.0     # from npm
+opencode plugin add opencode-ab-lab@0.3.1     # from npm
 opencode plugin add github:sunpole/opencode-ab-lab   # or directly from GitHub
 ```
 
-To pin a GitHub release: `opencode plugin add github:sunpole/opencode-ab-lab#v0.3.0`.
+To pin a GitHub release: `opencode plugin add github:sunpole/opencode-ab-lab#v0.3.1`.
 
 Check that the plugin is active: `opencode plugin list` should show `u-ab-lab`. OpenCode reloads plugins automatically; use `/reload` or `opencode service restart` if needed. On first launch OpenCode Desktop asks to approve the GUI part — it requests only the `server-rpc` capability (no network). The indicator `AB Lab · A · 30%` appears in the session header; click it or run the `AB Lab` command to open the side panel.
 
@@ -71,7 +71,7 @@ Besides the panel and TUI commands, AB Lab can be driven from a terminal or by a
 - **CLI `ab-lab`** (installed with the package; no dependencies):
 
   ```sh
-  npm install -g opencode-ab-lab@0.3.0
+  npm install -g opencode-ab-lab@0.3.1
   ab-lab status
   ab-lab config set --plugins opencode-dcp@2.0.6 --block-tasks 1 --start-arm A
   ab-lab report --json      # machine-readable summary; --md for the full report.md
@@ -87,6 +87,7 @@ Besides the panel and TUI commands, AB Lab can be driven from a terminal or by a
 
 - **Automatic A/B arms:** A = standard work without tested plugins, B = standard work with `testedPlugins` from `.opencode/ab-lab.jsonc`. Each new root session gets the current arm; tokens of every step (including subagents) accumulate in a block counter. Before a new root session starts, if the counter has reached `blockTokens` (default 150,000) **or** `blockTasks` (default 5 completed tasks), the arm flips A↔B and the managed project config is rewritten. The current session never switches arms mid-run.
 - **Experiments are isolated:** `experimentId` is a fingerprint of the exact `testedPlugins` specs. Changing the list or a plugin version starts a new experiment; old tasks stay in history and are never mixed into the new comparison.
+- **Project isolation (0.3.1+):** OpenCode broadcasts session events to every loaded plugin instance (one per open folder), so each AB Lab instance tracks only root sessions whose `location.directory` matches its project folder; sessions of other open projects are ignored.
 - **Managed project config:** only `<project>/.opencode/opencode.jsonc` carrying the `AB-LAB MANAGED FILE (opencode-ab-lab)` marker (arm A → `"plugins": []`, arm B → the tested plugins list). A foreign project config is never overwritten: the plugin falls back to observe-only and reports a warning. Writes are atomic with a `.bak` backup and read-back verification.
 - **Observe-only by default:** without `.opencode/ab-lab.jsonc` (or with an empty `testedPlugins`) nothing is switched and no project files are written; the plugin only collects a baseline (arm A).
 - **Per-task and per-session metrics:** `input`, `output`, `reasoning`, `cache.read`, `cache.write`, cost, latency, steps, subagent steps and tokens, tool calls and output size, tool/step errors, compactions, auxiliary usage (titles/compaction). Fresh tokens (`input+output+reasoning`) are reported separately from cache tokens.
@@ -166,7 +167,7 @@ Work as usual, one task per new session. The first sessions run in arm A; once t
 
 ## Development and tests
 
-Requirements: Node.js 20+. There is no build step: `src/index.ts` is loaded directly by the OpenCode server and imports pure logic from `src/core.mjs`; the GUI part `gui/init.js` is plain CommonJS loaded by OpenCode Desktop (contract `1.22`). Communication goes through RPC `u-ab-lab` (`src/rpc-contract.mjs`, `src/rpc.ts`). The CLI/MCP layer lives in `bin/` (zero dependencies; only `node:` built-ins and the local server RPC) and is documented in `docs/API.md`.
+Requirements: Node.js 20+. There is no build step: `src/index.ts` is loaded directly by the OpenCode server and imports pure logic from `src/core.mjs`; the GUI part `gui/init.js` is plain CommonJS loaded by OpenCode Desktop (contract `1.22`). Communication goes through RPC `u-ab-lab` (`src/rpc-contract.mjs`, `src/rpc.ts`). The CLI/MCP layer lives in `bin/` (zero dependencies; only `node:` built-ins and the local server RPC) and is documented in `docs/API.md`. What was verified for 0.3.1 (automated tests, live RPC/CLI/MCP checks, open manual items) is recorded in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ```sh
 git clone https://github.com/sunpole/opencode-ab-lab.git
@@ -174,17 +175,17 @@ cd opencode-ab-lab
 npm test
 ```
 
-`npm test` runs 43 deterministic tests (`node --test`): JSONC parsing, config validation and defaults, package/plugin matching, actual plugin state, project keys, experiment ids, arm rotation by tokens OR tasks, state v2 restore/reset, managed-config guard, the event reducer (tasks, subagents, tools, compactions, quality ratings, parallel flags, replay), report aggregation with exclusions, per-model breakdown, readiness tiers, quality summary, the RPC contract, GUI manifest/locale consistency, a static guard that the plugin source contains no network calls, process spawning, or `eval` (with `@opencode/plugin` as the only dependency), plus the `bin/` test suite: RPC client against a local mock HTTP server, CLI argument parsing/validation/formatting, MCP JSON-RPC (`initialize`, `tools/list`, `tools/call`, errors) and an end-to-end stdio run of `bin/ab-lab-mcp.mjs`.
+`npm test` runs 53 deterministic tests (`node --test`): 32 core tests — JSONC parsing, config validation and defaults, package/plugin matching, actual plugin state, project keys, project isolation (`sameDirectory`/`sessionBelongsToProject`: foreign sessions are dropped before tracking), experiment ids, arm rotation by tokens OR tasks, state v2 restore/reset, managed-config guard, the event reducer (tasks, subagents, tools, compactions, quality ratings, parallel flags, replay), report aggregation with exclusions, per-model breakdown, readiness tiers, quality summary, the RPC contract, GUI manifest/locale consistency, a static guard that the plugin source contains no network calls, process spawning, or `eval` (with `@opencode/plugin` as the only dependency) — plus 21 tests for the CLI/MCP layer: RPC client against a local mock HTTP server (auth, `location[directory]`, `{output}`, error mapping, timeouts), CLI argument parsing/validation/formatting and `--json` outputs, MCP JSON-RPC (`initialize`, `ping`, notifications, `tools/list`, `tools/call`, error codes), and two end-to-end stdio runs of `bin/ab-lab-mcp.mjs`.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, local install helpers, and guidelines. `npm pack --dry-run` shows the package contents.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, local install helpers, and guidelines. `npm pack --dry-run` shows the package contents; [docs/VERIFICATION.md](docs/VERIFICATION.md) lists the verification status of each claim and how to repeat the checks.
 
 Versioning: `package.json` is the single source of truth. After adding a `CHANGELOG.md` section and changing `version`, run `npm run version:sync` — it updates `src/core.mjs` (`VERSION`), `gui/plugin.toml`, the local `VERSION.txt` (if present) and the version references in this README. `npm test` runs `npm run version:check` first and fails if `package.json`, `src/core.mjs`, `gui/plugin.toml`, `CHANGELOG.md`, and `README.md` disagree; `prepublishOnly` runs `npm test` before `npm publish`.
 
 ## Known validation limits
 
-- **Verified:** 43/43 deterministic tests; plugin load in OpenCode (`opencode plugin list`); RPC methods `status`, `report`, `saveConfig`, `pause`, `rate`, `switchArm`, `stopExperiment` exercised over HTTP (including `location[directory]`) against OpenCode 2.6.6; `ab-lab` CLI checked against a live local server (`status`, `report`, `config`, friendly errors for a project not open in OpenCode); MCP server tested with a mock RPC host and an end-to-end stdio run; a live headless `opencode run` captured `session.created`, `prompt`, `step`, `session.final` and produced `tasks.jsonl`, `report.md`, and `report.json`; GitHub and npm installs via the Desktop-bundled CLI 2.6.6 in isolated profiles; local install scripts on a temporary `XDG_CONFIG_HOME`.
-- **GUI panel:** RPC envelope unwrapping and host enum validation were fixed in 0.2.1/0.2.2 and are covered by the mock Desktop host check (with the real `{ output }` envelope and `textAlign`/`align`/variant validation); visual/interactive verification in OpenCode Desktop 2.6.6 (opening the panel, approving `server-rpc`, editing arm B, quality buttons) follows with the real session.
-- **Not verified yet against a real optimization plugin:** an actual A↔B switch in a normal project (tested plugin loading/unloading after the managed config rewrite) — planned as a 10-minute-per-arm trial. Status: UNKNOWN.
+- **Verified:** 53/53 deterministic tests; plugin load in OpenCode (`opencode plugin list`, `/api/plugin`: `u-ab-lab 0.3.1`, features `{server, rpc, gui}` active); RPC over HTTP against a live OpenCode 2.6.6 server including expected 400/401/404 errors (`status`, `report` read-only; mutating methods against an isolated/mocked server); `ab-lab` CLI installed globally and checked against the live server (`status`, `report --json`, `config get`, `mcp-config`, argument validation, friendly errors for an unopened project or stopped service); MCP server registered in `opencode.jsonc` (`mcp connected server=ab-lab tools=10`) and exercised end-to-end over stdio against the live server (`initialize`, `tools/list`, `tools/call`, error as `isError`); a live headless `opencode run` captured `session.created`, `prompt`, `step`, `session.final` and produced `tasks.jsonl`, `report.md`, and `report.json`; GitHub and npm installs via the Desktop-bundled CLI 2.6.6 in isolated profiles; local install scripts on a temporary `XDG_CONFIG_HOME`; project isolation verified on a live multi-project profile after 0.3.1 (events of sessions in other open folders are no longer recorded). Details and commands: [docs/VERIFICATION.md](docs/VERIFICATION.md).
+- **GUI panel:** RPC envelope unwrapping and host enum validation were fixed in 0.2.1/0.2.2 and are covered by the mock Desktop host check (with the real `{ output }` envelope and `textAlign`/`align`/variant validation; GUI code unchanged in 0.3.0/0.3.1); visual/interactive verification in OpenCode Desktop 2.6.6 (opening the panel, approving `server-rpc`, editing arm B, quality buttons) remains to be confirmed on the real session.
+- **Not verified yet against a real optimization plugin:** an actual A↔B switch in a normal project (tested plugin loading/unloading after the managed config rewrite). The 0.3.0 trial in `F:\SYSTEM_DATA_WIN11\Temp\opencode\ab-trial` was invalidated by the cross-project event leak (a session from another folder was counted); after the 0.3.1 fix a clean trial project `F:\SYSTEM_DATA_WIN11\Temp\opencode\ab-trial-v2` is prepared. The switch to arm B and actual plugin load in arm B are still unconfirmed. Status: IN PROGRESS / UNKNOWN. See [docs/VERIFICATION.md](docs/VERIFICATION.md).
 - `/ab-status`, `/ab-report`, `/ab-rate`, `/ab-pause`, `/ab-stop` are registered by the plugin but were not exercised interactively in the TUI at release time.
 - Tasks differ in complexity and length; the report is an observational A/B comparison and includes warnings for small samples, mixed models, invalid-arm tasks and unrated quality. It does not prove that a plugin helps or hurts.
 - Only the OpenCode V2 plugin APIs are supported (V1 plugins are not). Internal OpenCode 2.5.x/2.6.x event names are used (`session.execution.*`, `session.step.*`, `session.inbox.enqueued`); future OpenCode releases may change them.
@@ -202,7 +203,7 @@ Versioning: `package.json` is the single source of truth. After adding a `CHANGE
 
 **Неофициальный серверный + GUI-плагин для OpenCode V2 / OpenCode Desktop** (`opencode-ab-lab`) — во время обычной работы автоматически сравнивает режим без плагинов оптимизации (плечо A) и с ними (плечо B), пишет локальные логи и отчёт для ИИ-анализа. Серверная часть работает в сервере OpenCode, который обслуживает OpenCode Desktop (CLI OpenCode, подключённый к этому серверу, тоже его загружает); GUI-часть добавляет индикатор и боковую панель в OpenCode Desktop. OpenCode и OpenCode Desktop развивает команда OpenCode ([opencode.ai](https://opencode.ai)); это неофициальный общественный плагин, не связанный с командой OpenCode и не одобренный ею.
 
-**Состояние:** публичный репозиторий, версия 0.3.0, лицензия MIT. Пакет опубликован в npm: [`opencode-ab-lab@0.3.0`](https://www.npmjs.com/package/opencode-ab-lab). Автотесты: 43/43 проходят (`npm test`). Версия 0.2.0 добавила GUI-панель OpenCode Desktop (contract `1.22`) и усилила измерительное ядро (эксперименты, исключение недостоверных задач, порог по задачам, оценка качества); версия 0.3.0 добавляет CLI `ab-lab`, MCP-сервер `ab-lab-mcp` и `docs/API.md`. Полное переключение A↔B с настоящим плагином оптимизации и интерактивные проверки в Desktop/TUI ещё предстоит проверить вручную (см. «Известные ограничения проверки»).
+**Состояние:** публичный репозиторий, версия 0.3.1, лицензия MIT. Пакет опубликован в npm: [`opencode-ab-lab@0.3.1`](https://www.npmjs.com/package/opencode-ab-lab). Автотесты: 53/53 проходят (`npm test`); подробные результаты проверок — в [docs/VERIFICATION.md](docs/VERIFICATION.md). Версия 0.2.0 добавила GUI-панель OpenCode Desktop (contract `1.22`) и усилила измерительное ядро (эксперименты, исключение недостоверных задач, порог по задачам, оценка качества); версия 0.3.0 добавила CLI `ab-lab`, MCP-сервер `ab-lab-mcp` и `docs/API.md`; версия 0.3.1 исправляет утечку событий между проектами, найденную на живых проверках (каждый экземпляр AB Lab теперь записывает только сессии своей папки проекта). Полное переключение A↔B с настоящим плагином оптимизации и интерактивные проверки в Desktop/TUI ещё предстоит проверить вручную (см. «Известные ограничения проверки»).
 
 ## Быстрая установка
 
@@ -211,11 +212,11 @@ Versioning: `package.json` is the single source of truth. After adding a `CHANGE
 Нужен OpenCode Desktop 2.6.6+ для GUI-панели (GUI-контракт `1.22`) и OpenCode 2.6.6+ с серверным plugin API 2.5+ для серверной части:
 
 ```sh
-opencode plugin add opencode-ab-lab@0.3.0     # из npm
+opencode plugin add opencode-ab-lab@0.3.1     # из npm
 opencode plugin add github:sunpole/opencode-ab-lab   # или напрямую с GitHub
 ```
 
-Закрепить версию: `opencode plugin add github:sunpole/opencode-ab-lab#v0.3.0`.
+Закрепить версию: `opencode plugin add github:sunpole/opencode-ab-lab#v0.3.1`.
 
 Проверьте, что плагин активен: `opencode plugin list` должен показать `u-ab-lab`. OpenCode перезагружает плагины автоматически; при необходимости используйте `/reload` или `opencode service restart`. При первом запуске OpenCode Desktop попросит подтвердить GUI-часть — она запрашивает только capability `server-rpc` (без сети). Индикатор `AB Lab · A · 30%` появится в заголовке сессии; клик по нему или команда `AB Lab` открывает боковую панель.
 
@@ -271,7 +272,7 @@ GUI-часть (`gui/`) общается с серверной частью то
 - **CLI `ab-lab`** (ставится вместе с пакетом, без зависимостей):
 
   ```sh
-  npm install -g opencode-ab-lab@0.3.0
+  npm install -g opencode-ab-lab@0.3.1
   ab-lab status
   ab-lab config set --plugins opencode-dcp@2.0.6 --block-tasks 1 --start-arm A
   ab-lab report --json      # машиночитаемая сводка; --md — полный report.md
@@ -287,6 +288,7 @@ GUI-часть (`gui/`) общается с серверной частью то
 
 - **Автоматические плечи A/B:** A — стандартная работа без проверяемых плагинов, B — стандартная работа + `testedPlugins` из `.opencode/ab-lab.jsonc`. Каждая новая корневая сессия получает текущее плечо; токены каждого шага (включая субагентов) прибавляются к счётчику блока. Перед началом новой корневой сессии, если счётчик достиг `blockTokens` (по умолчанию 150 000) **или** `blockTasks` (по умолчанию 5 завершённых задач), плечо переключается A↔B и управляемый проектный конфиг переписывается. Текущая сессия плечо посреди работы не меняет.
 - **Эксперименты изолированы:** `experimentId` — отпечаток точных спецификаций `testedPlugins`. Изменение списка или версии плагина начинает новый эксперимент; старые задачи остаются в истории и не смешиваются с новым сравнением.
+- **Изоляция проектов (0.3.1+):** OpenCode рассылает события сессий всем загруженным экземплярам плагина (по одному на каждую открытую папку), поэтому каждый экземпляр AB Lab учитывает только корневые сессии, у которых `location.directory` совпадает с папкой его проекта; сессии других открытых проектов игнорируются.
 - **Управляемый проектный конфиг:** только `<проект>/.opencode/opencode.jsonc` с меткой `AB-LAB MANAGED FILE (opencode-ab-lab)` (плечо A → `"plugins": []`, плечо B → список проверяемых плагинов). Чужой проектный конфиг не перезаписывается: плагин переходит в режим наблюдения и пишет предупреждение в отчёт. Запись атомарная, с резервной копией `.bak` и проверкой чтением после записи.
 - **По умолчанию — только наблюдение:** без `.opencode/ab-lab.jsonc` (или с пустым `testedPlugins`) плечи не переключаются и файлы проекта не изменяются; плагин собирает базовый замер (плечо A).
 - **Метрики по задачам и сессиям:** `input`, `output`, `reasoning`, `cache.read`, `cache.write`, стоимость, задержки, шаги, шаги и токены субагентов, вызовы инструментов и размер их вывода, ошибки шагов и инструментов, компакции, aux-расходы (заголовок/компакция). Свежие токены (`input+output+reasoning`) показываются отдельно от токенов кэша.
@@ -366,7 +368,7 @@ GUI-часть (`gui/`) общается с серверной частью то
 
 ## Разработка и тесты
 
-Нужен Node.js 20+. Шага сборки нет: `src/index.ts` загружается сервером OpenCode напрямую и импортирует чистую логику из `src/core.mjs`; GUI-часть `gui/init.js` — обычный CommonJS, загружаемый OpenCode Desktop (contract `1.22`). Связь — через RPC `u-ab-lab` (`src/rpc-contract.mjs`, `src/rpc.ts`). CLI/MCP-слой лежит в `bin/` (без зависимостей; только встроенные модули `node:` и RPC локального сервера) и описан в `docs/API.md`.
+Нужен Node.js 20+. Шага сборки нет: `src/index.ts` загружается сервером OpenCode напрямую и импортирует чистую логику из `src/core.mjs`; GUI-часть `gui/init.js` — обычный CommonJS, загружаемый OpenCode Desktop (contract `1.22`). Связь — через RPC `u-ab-lab` (`src/rpc-contract.mjs`, `src/rpc.ts`). CLI/MCP-слой лежит в `bin/` (без зависимостей; только встроенные модули `node:` и RPC локального сервера) и описан в `docs/API.md`. Что именно проверено для 0.3.1 (автотесты, живые проверки RPC/CLI/MCP, оставшиеся ручные пункты) — в [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ```sh
 git clone https://github.com/sunpole/opencode-ab-lab.git
@@ -374,17 +376,17 @@ cd opencode-ab-lab
 npm test
 ```
 
-`npm test` запускает 43 детерминированных теста (`node --test`): разбор JSONC, проверка конфига и значений по умолчанию, сопоставление пакетов и плагинов, фактическое состояние плагинов, ключи проектов, идентификаторы экспериментов, переключение плеч по токенам ИЛИ задачам, восстановление/сброс состояния v2, защита управляемого конфига, свёртка событий (задачи, субагенты, инструменты, компакции, оценки качества, флаги parallel, replay), сборка отчёта с исключениями, разбивка по моделям, уровни готовности, сводка качества, RPC-контракт, согласованность GUI-манифеста и локалей, статическая проверка, что в исходниках плагина нет сетевых вызовов, запуска процессов и `eval` (единственная зависимость — `@opencode/plugin`), а также набор тестов `bin/`: RPC-клиент против локального mock HTTP-сервера, разбор/валидация/форматирование CLI, MCP JSON-RPC (`initialize`, `tools/list`, `tools/call`, ошибки) и e2e-запуск `bin/ab-lab-mcp.mjs` по stdio.
+`npm test` запускает 53 детерминированных теста (`node --test`): 32 core-теста — разбор JSONC, проверка конфига и значений по умолчанию, сопоставление пакетов и плагинов, фактическое состояние плагинов, ключи проектов, изоляция проектов (`sameDirectory`/`sessionBelongsToProject`: чужие сессии отбрасываются до учёта), идентификаторы экспериментов, переключение плеч по токенам ИЛИ задачам, восстановление/сброс состояния v2, защита управляемого конфига, свёртка событий (задачи, субагенты, инструменты, компакции, оценки качества, флаги parallel, replay), сборка отчёта с исключениями, разбивка по моделям, уровни готовности, сводка качества, RPC-контракт, согласованность GUI-манифеста и локалей, статическая проверка, что в исходниках плагина нет сетевых вызовов, запуска процессов и `eval` (единственная зависимость — `@opencode/plugin`), — а также 21 тест CLI/MCP-слоя: RPC-клиент против локального mock HTTP-сервера (авторизация, `location[directory]`, `{output}`, ошибки, таймаут), разбор/валидация/форматирование CLI и вывод `--json`, MCP JSON-RPC (`initialize`, `ping`, уведомления, `tools/list`, `tools/call`, коды ошибок) и два e2e-запуска `bin/ab-lab-mcp.mjs` по stdio.
 
-Структура проекта, локальные скрипты установки и правила — в [CONTRIBUTING.md](CONTRIBUTING.md). Состав пакета показывает `npm pack --dry-run`.
+Структура проекта, локальные скрипты установки и правила — в [CONTRIBUTING.md](CONTRIBUTING.md). Состав пакета показывает `npm pack --dry-run`; статус проверок и как их повторить — в [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 Версионирование: единственный источник — `package.json`. После добавления раздела в `CHANGELOG.md` и изменения `version` выполните `npm run version:sync` — скрипт обновит `src/core.mjs` (`VERSION`), `gui/plugin.toml`, локальный `VERSION.txt` (если есть) и ссылки на версию в `README.md`. `npm test` сначала запускает `npm run version:check` и падает при расхождении `package.json`, `src/core.mjs`, `gui/plugin.toml`, `CHANGELOG.md` и `README.md`; `prepublishOnly` запускает `npm test` перед `npm publish`.
 
 ## Известные ограничения проверки
 
-- **Проверено:** 43/43 детерминированных теста; загрузка плагина в OpenCode (`opencode plugin list`); RPC-методы `status`, `report`, `saveConfig`, `pause`, `rate`, `switchArm`, `stopExperiment` проверены по HTTP (включая `location[directory]`) на OpenCode 2.6.6; CLI `ab-lab` проверен на живом локальном сервере (`status`, `report`, `config`, понятные ошибки для неоткрытого проекта); MCP-сервер проверен с mock RPC-хостом и e2e-запуском по stdio; живой headless-прогон `opencode run` записал `session.created`, `prompt`, `step`, `session.final` и создал `tasks.jsonl`, `report.md`, `report.json`; установка из GitHub и npm через встроенный CLI 2.6.6 в изолированных профилях; локальные скрипты установки на временном `XDG_CONFIG_HOME`.
-- **GUI-панель:** разворачивание RPC-обёртки `{ output }` и проверка enum-свойств хоста исправлены в 0.2.1/0.2.2 и покрыты mock-проверкой Desktop-хоста (с реальной обёрткой `{ output }` и валидацией `textAlign`/`align`/вариантов); визуальная/интерактивная проверка в OpenCode Desktop 2.6.6 (открытие панели, подтверждение `server-rpc`, редактирование плеча B, кнопки оценки) — на реальной сессии.
-- **Ещё не проверено с настоящим плагином оптимизации:** реальное переключение A↔B в обычном проекте (загрузка/выгрузка проверяемого плагина после перезаписи управляемого конфига) — запланирован тестовый прогон по 10 минут на плечо. Статус: UNKNOWN.
+- **Проверено:** 53/53 детерминированных теста; загрузка плагина в OpenCode (`opencode plugin list`, `/api/plugin`: `u-ab-lab 0.3.1`, features `{server, rpc, gui}` active); RPC по HTTP на живом OpenCode 2.6.6, включая ожидаемые ошибки 400/401/404 (`status`, `report` — read-only; изменяющие методы — на изолированном/mock-сервере); CLI `ab-lab`, установленный глобально (`status`, `report --json`, `config get`, `mcp-config`, валидация аргументов, понятные ошибки для неоткрытого проекта и остановленного сервиса); MCP-сервер зарегистрирован в `opencode.jsonc` (`mcp connected server=ab-lab tools=10`) и проверен e2e по stdio на живом сервере (`initialize`, `tools/list`, `tools/call`, ошибка как `isError`); живой headless-прогон `opencode run` записал `session.created`, `prompt`, `step`, `session.final` и создал `tasks.jsonl`, `report.md`, `report.json`; установка из GitHub и npm через встроенный CLI 2.6.6 в изолированных профилях; локальные скрипты установки на временном `XDG_CONFIG_HOME`; изоляция проектов проверена на живом многопроектном профиле после 0.3.1 (события сессий из других открытых папок больше не записываются). Подробности и команды — в [docs/VERIFICATION.md](docs/VERIFICATION.md).
+- **GUI-панель:** разворачивание RPC-обёртки `{ output }` и проверка enum-свойств хоста исправлены в 0.2.1/0.2.2 и покрыты mock-проверкой Desktop-хоста (с реальной обёрткой `{ output }` и валидацией `textAlign`/`align`/вариантов; код GUI в 0.3.0/0.3.1 не менялся); визуальная/интерактивная проверка в OpenCode Desktop 2.6.6 (открытие панели, подтверждение `server-rpc`, редактирование плеча B, кнопки оценки) ещё не подтверждена на реальной сессии.
+- **Ещё не проверено с настоящим плагином оптимизации:** реальное переключение A↔B в обычном проекте (загрузка/выгрузка проверяемого плагина после перезаписи управляемого конфига). Пробный прогон 0.3.0 в `F:\SYSTEM_DATA_WIN11\Temp\opencode\ab-trial` оказался недействительным из-за утечки событий между проектами (в замер попала сессия из другой папки); после исправления в 0.3.1 подготовлен чистый пробный проект `F:\SYSTEM_DATA_WIN11\Temp\opencode\ab-trial-v2`. Переход в плечо B и фактическая загрузка плагина в B пока не подтверждены. Статус: IN PROGRESS / UNKNOWN. См. [docs/VERIFICATION.md](docs/VERIFICATION.md).
 - Команды `/ab-status`, `/ab-report`, `/ab-rate`, `/ab-pause`, `/ab-stop` зарегистрированы плагином, но на момент выпуска не нажимались в интерактивном TUI.
 - Задачи различаются по сложности и длине; отчёт — наблюдательное сравнение A/B с предупреждениями о малой выборке, разных моделях, недостоверных задачах и неоценённом качестве. Он не доказывает, что плагин помогает или мешает.
 - Поддерживается только plugin API OpenCode V2 (плагины V1 не подходят). Используются внутренние имена событий OpenCode 2.5.x/2.6.x (`session.execution.*`, `session.step.*`, `session.inbox.enqueued`); в будущих выпусках OpenCode они могут измениться.

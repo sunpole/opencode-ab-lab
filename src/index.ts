@@ -41,6 +41,7 @@ import {
   latestFinalizedTask,
   buildReport,
   experimentIdFor,
+  sessionBelongsToProject,
   AI_ANALYSIS_PROMPT,
 } from "./core.mjs"
 import { RPC_DEFINITION } from "./rpc-contract.mjs"
@@ -470,12 +471,15 @@ export default Plugin.define({
       if (type === "session.created") {
         const id = data.sessionID
         if (typeof id !== "string" || !id || sessionMeta.has(id)) return
+        // События сессий приходят от всех открытых проектов: этот экземпляр плагина ведёт только свою папку.
+        if (!sessionBelongsToProject(data, projectDir)) return
         const parentID = typeof data.parentID === "string" ? data.parentID : null
         if (parentID) {
           const parent = sessionMeta.get(parentID)
-          const rootID = parent ? parent.rootID : parentID
+          if (!parent) return
+          const rootID = parent.rootID
           const root = runtime.sessions[rootID]
-          const arm = root?.arm ?? (parent ? parent.arm : state.arm)
+          const arm = root?.arm ?? parent.arm
           const experimentId = root?.experimentId ?? state.experimentId ?? null
           sessionMeta.set(id, { rootID, isRoot: false, arm, experimentId, parallel: false, final: false })
           await rawAppend({ t: at, type: "session.link", sessionID: id, rootID, arm, experimentId })

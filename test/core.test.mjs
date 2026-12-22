@@ -19,6 +19,8 @@ import {
   activeTestedPlugins,
   computeActualState,
   projectKey,
+  sameDirectory,
+  sessionBelongsToProject,
   initialState,
   normalizeState,
   addBlockTokens,
@@ -239,6 +241,33 @@ test("projectKey: стабильный ключ, не зависит от слэ
   assert.equal(a, b)
   assert.match(a, /^demo-project-[0-9a-f]{10}$/)
   assert.notEqual(a, projectKey("C:/work/other-project"))
+})
+
+test("изоляция проектов: sameDirectory и sessionBelongsToProject отбрасывают чужие сессии", () => {
+  assert.equal(sameDirectory("E:\\work\\proj", "e:/work/proj/"), true)
+  assert.equal(sameDirectory("E:/work/proj", "E:/work/other"), false)
+  assert.equal(sameDirectory("\\\\server\\share\\proj", "//SERVER/share/proj/"), true)
+  assert.equal(sameDirectory("/home/u/proj", "/home/u/proj/"), true)
+  assert.equal(sameDirectory("/home/u/Proj", "/home/u/proj"), false, "POSIX-пути регистрозависимы")
+  assert.equal(sameDirectory("", "E:/work/proj"), false)
+  assert.equal(sameDirectory(null, "E:/work/proj"), false)
+
+  const own = { location: { directory: "F:\\Temp\\ab-trial" }, directory: "F:\\Temp\\ab-trial" }
+  const foreign = { location: { directory: "E:\\!CODE_CLUB\\2024\\SOVET" }, directory: "E:\\!CODE_CLUB\\2024\\SOVET" }
+  assert.equal(sessionBelongsToProject(own, "f:/temp/ab-trial/"), true)
+  assert.equal(sessionBelongsToProject(foreign, "F:\\Temp\\ab-trial"), false, "сессия другого проекта не попадает в замер")
+  assert.equal(sessionBelongsToProject({ directory: "F:\\Temp\\ab-trial" }, "F:\\Temp\\ab-trial"), true, "fallback на data.directory")
+  assert.equal(sessionBelongsToProject({ directory: "E:\\other" }, "F:\\Temp\\ab-trial"), false)
+  assert.equal(sessionBelongsToProject({ sessionID: "s1" }, "F:\\Temp\\ab-trial"), true, "без директории событие не отбрасывается")
+  assert.equal(sessionBelongsToProject(null, "F:\\Temp\\ab-trial"), false)
+
+  // index.ts обязан фильтровать session.created по проекту до добавления сессии в sessionMeta
+  const index = fs.readFileSync(path.join(root, "src", "index.ts"), "utf8")
+  const created = index.indexOf('if (type === "session.created")')
+  const filter = index.indexOf("if (!sessionBelongsToProject(data, projectDir)) return", created)
+  const track = index.indexOf("sessionMeta.set(id, { rootID: id, isRoot: true", created)
+  assert.ok(created > 0 && filter > created && track > filter, "фильтр проектной принадлежности стоит до учёта корневой сессии")
+  assert.ok(index.indexOf("if (!parent) return") > created, "субагент без известного родителя игнорируется")
 })
 
 // ------------------------------------------------------------------ experiments
@@ -620,6 +649,22 @@ test("отчёт: 3 задачи A и 3 задачи B -> первые набл�
   assert.ok(r2.markdown.includes("По моделям"))
   assert.ok(r2.markdown.includes("other/model"))
   assert.equal(r2.summary.tasksTotalInExperiment, 7)
+  assert.ok(r2.markdown.includes("вне сводки из-за несопоставимых моделей 1"), "задача вне сводки не теряется в шапке отчёта")
+})
+
+test("отчёт: только плечо A до первых задач B — основная сводка пуста, но задачи видны по моделям", () => {
+  const state = { ...initialState(CFG, 1), arm: "A", tokensInBlock: 1100, tasksInBlock: 1 }
+  const rt = createRuntime()
+  addArm(rt, { arm: "A", n: 1, experimentId: EXP, baseT: 1000 })
+  const { markdown, summary } = buildReport({ config: CFG, state, runtime: rt, generatedAt: 1, projectDir: "E:/p", version: VERSION, toggle: { status: "unchanged", arm: "A" } })
+  assert.equal(summary.tasksTotalInExperiment, 1)
+  assert.equal(summary.arms.A.tasks, 0, "основная сводка — только по моделям, представленным в обоих плечах")
+  assert.equal(summary.arms.B.tasks, 0)
+  assert.equal(summary.models.length, 1)
+  assert.equal(summary.models[0].tasksA, 1)
+  assert.equal(summary.models[0].tasksB, 0)
+  assert.ok(summary.warnings.some((w) => w.includes("Наборы моделей в плечах различаются")))
+  assert.ok(markdown.includes("1 задач (в сравнении 0, исключено 0, вне сводки из-за несопоставимых моделей 1)"))
 })
 
 test("отчёт: несовпадение плеча, неизвестная проверка и параллельные сессии исключаются из сравнения", () => {

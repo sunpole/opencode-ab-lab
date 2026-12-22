@@ -1,0 +1,188 @@
+# AB Lab — проверка и тесты (0.3.1)
+
+Дата проверки: 22.12.2026 (МСК). Версия: `0.3.1` (её же называют «версия 3.0»).
+
+Окружение: Windows 11, Node.js v26.14.0, OpenCode 2.6.6 (CLI + сервис OpenCode Desktop на `http://127.0.0.1:28894`). Живые проверки 0.3.0 выполнены на опубликованном `opencode-ab-lab@0.3.0`; автотесты и сборка 0.3.1 проверены локально, живая перепроверка 0.3.1 — после её публикации (см. разделы 5–6).
+
+Этот документ фиксирует, **что именно проверено, каким способом и с каким результатом**, что нашли живые проверки 0.3.0 и что осталось ручной проверке. Все живые проверки в этом проходе были **read-only** по отношению к реальному профилю: `status`, `report`, `config get`, заведомо некорректные запросы и проверки ошибок. Команды, меняющие состояние, проверялись на mock RPC-сервере (автотесты) и не запускались на реальных проектах.
+
+## 0. Главное: что нашли живые проверки 0.3.0
+
+**Критичная ошибка изоляции проектов (исправлена в 0.3.1).** OpenCode V2 рассылает события сессий **всем** загруженным экземплярам плагина (по одному на каждую открытую папку). В 0.3.0 `session.created` не фильтровался по проекту, поэтому каждый экземпляр AB Lab записывал сессии из других открытых проектов в свой блок и мог переключить плечо из-за чужой активности.
+
+Доказательства из живых данных 0.3.0:
+
+- сессия `ses_d646b1a5cffdF4SVHH9hDuLmQL` (папка `E:\!CODE_CLUB\2024\SOVET`) одновременно попала в `events.jsonl`/`report.json` пяти папок данных: `058_opencode-go-usage-pin`, `akits`, `installers`, `sovet` и `ab-trial-88ea40b42b`;
+- в `ab-trial` (проект `F:\...\ab-trial`) эта чужая задача закрыла блок (`1 / 1 задач`, `2 713 487` токенов, `arm A`), хотя в самом `ab-trial` не было ни одной сессии; в `report.json` было `tasksTotalInExperiment: 1`, `tasksIncluded: 0`, `tasksExcluded: все 0` — задача «пропадала» из-за правила сопоставимых моделей;
+- в папках `058`, `akits`, `installers` накопились одинаковые задачи из `C:\Users\akits`, `uvault-card-*`, `058` и `SOVET` — то есть данные 0.3.0 в многопроектном профиле загрязнены.
+
+**Исправление в 0.3.1:**
+
+- в `src/core.mjs` добавлены `sameDirectory` и `sessionBelongsToProject`: сравнение путей с учётом слэшей, хвостового слэша и регистра Windows-путей (диск/UNC); для POSIX регистр учитывается;
+- в `src/index.ts` корневые `session.created` отбрасываются, если `location.directory` (или `data.directory`) не совпадает с папкой проекта; субагентские `session.created` без известного родителя игнорируются;
+- в шапке `report.md` задачи вне основной сводки из-за несопоставимых моделей теперь явно учитываются: «вне сводки из-за несопоставимых моделей N»;
+- в `ab-lab status` — человекочитаемые подписи состояний проектного конфига `no-tested-plugins` и `error`.
+
+**Важно для пользователей 0.3.0:** данные, собранные 0.3.0 в профиле с несколькими открытыми проектами, следует считать загрязнёнными. Для чистого замера начните новый проект (новую папку данных). Пробный проект `ab-trial` оставлен как есть (историческое свидетельство), для нового прогона подготовлен `F:\SYSTEM_DATA_WIN11\Temp\opencode\ab-trial-v2`.
+
+## Сводка
+
+| Проверка | Статус | Результат / доказательство |
+|---|---|---|
+| `npm test` (версия + автотесты 0.3.1) | **PASS** | 53/53: 32 core-теста + 21 тест CLI/MCP/RPC/форматирования/документации |
+| `npm run version:check` | **PASS** | `0.3.1`: `package.json` = `src/core.mjs` = `gui/plugin.toml` = `CHANGELOG.md` = `README.md` = `VERSION.txt` |
+| Синтаксис `bin/**` (`node --check`) | **PASS** | 7/7 файлов без ошибок |
+| `npm pack --dry-run` | **PASS** | 25 файлов, tarball 91 661 Б (~90 КБ), распаковано ~340 КБ |
+| Загрузка плагина в OpenCode 2.6.6 | **PASS** (0.3.0) / **PENDING** (0.3.1) | 0.3.0: `opencode plugin list`: `u-ab-lab 0.3.0 opencode-ab-lab@0.3.0`; `/api/plugin`: `features {server, rpc, gui}`, `state active`. 0.3.1: проверить после публикации и обновления профиля |
+| RPC по HTTP на живом сервере (read-only) | **PASS** | `status`, `report`; ошибки 400/401/404 в ожидаемом формате, CLI-подсказки срабатывают |
+| CLI `ab-lab` на живом сервере | **PASS** | `--version`, `help`, `status` (cwd/`--project`), `report --json`, `config get`, `mcp-config`; ошибки валидации/неизвестной команды/недоступного сервера — код 1 и понятный текст |
+| CLI: изменяющие команды на живом сервере | **UNKNOWN** | `config set`, `pause/resume`, `start/stop`, `switch-arm`, `rate` не запускались на реальном профиле; покрыты mock-тестами и MCP e2e |
+| MCP в OpenCode (зарегистрированный сервер) | **PASS** | лог: `mcp connected server=ab-lab tools=10`; вызовы `ab_lab_status` для `ab-trial` и проекта 058 вернули корректный JSON |
+| MCP `bin/ab-lab-mcp.mjs` напрямую по stdio | **PASS** | `initialize` → `ab-lab-mcp 0.3.0` (на 0.3.0), `tools/list` → 10 инструментов, `status`/`config_get`/`report`, `isError` при ошибке RPC; для 0.3.1 — тот же код MCP, отличий нет, e2e покрыт тестами |
+| Изоляция проектов (живая проверка 0.3.1) | **PENDING** | план проверки — в разделе 6; результат фиксируется после публикации и установки 0.3.1 |
+| GUI: mock-хост Desktop | **PASS** (0.2.2, перенесено) | проверка с реальной обёрткой `{ output }` и валидацией enum-свойств (`textAlign: "end"`); код GUI в 0.3.0/0.3.1 не менялся |
+| GUI: визуально в OpenCode Desktop 2.6.6 | **UNKNOWN** | открытие панели, подтверждение `server-rpc`, редактирование плеча B, кнопки оценки — за пользователем |
+| Реальный A/B-прогон (`opencode-dcp@2.0.6`) | **IN PROGRESS / UNKNOWN** | прогон 0.3.0 в `ab-trial` недействителен из-за утечки событий; подготовлен чистый `ab-trial-v2`, переключение A→B ещё не наблюдалось |
+| Команды TUI `/ab-*` | **UNKNOWN** | зарегистрированы в коде, интерактивно в TUI не нажимались |
+
+## 1. Автотесты
+
+```sh
+cd E:\!CODE_CLUB\2026\059_opencode-ab-lab
+npm test
+```
+
+Результат: `tests 53`, `pass 53`, `fail 0` (~0,7 с).
+
+- **`test/core.test.mjs` — 32 теста:** JSONC, конфиг и значения по умолчанию, сопоставление пакетов/плагинов, фактическое состояние плагинов, ключи проектов, **изоляция проектов** (`sameDirectory`/`sessionBelongsToProject`, порядок фильтра в `src/index.ts`, игнорирование субагента без известного родителя), `experimentId`, ротация плеч по токенам ИЛИ задачам, состояние v2, защита управляемого конфига, свёртка событий, отчёт с исключениями, разбивка по моделям, отчёт при задачах только в одном плече, готовность, качество, RPC-контракт, GUI-манифест и локали, статический guard (нет сети/`child_process`/`eval` в исходниках плагина; зависимости — только `@opencode/plugin`).
+- **`test/cli-mcp.test.mjs` — 21 тест:**
+  - RPC-клиент: `buildRpcUrl` (`location[directory]`), `discoverServer` (env, `service.json`, `OPENCODE_CONFIG_DIR`/`XDG_CONFIG_HOME`, порт по умолчанию, битый JSON), `rpcCall` (Basic auth, тело `{input}`, разворачивание `{output}`, ответ без обёртки, ошибки 400/401/404/500, недоступный сервер, таймаут);
+  - CLI: `parseArgv` (`--flag value`, `--flag=value`, `--`, `-h`, повторяемые `--plugins`, булевы значения), `buildConfigPatch` (плагины, числа с пробелами/`_`, границы, enum, bool-алиасы), `runCli` (все команды в обычном и `--json` режиме, `--md`, приоритет `--project` над `AB_LAB_PROJECT` и cwd, `help`/`version`/`mcp-config`, ошибки);
+  - форматирование: `formatStatus` (активен/пауза/остановлен/наблюдение, несовпадение и неизвестное состояние плагинов, `blockTasks: 0`, `foreign`/`disabled`/`no-tested-plugins`/`error`), `formatConfig`, `formatReport` (с предупреждениями/исключениями/моделями и без них);
+  - MCP: `initialize`, `ping`, уведомления, `tools/list`, `tools/call` для всех 10 инструментов, ошибки JSON-RPC (`-32600`, `-32601`, `-32602`, `-32700` в e2e), `isError` при ошибке RPC, вызовы с `project` и без него;
+  - e2e: два отдельных запуска `bin/ab-lab-mcp.mjs` по stdio против локального mock HTTP-RPC (включая `report markdown`, `pause`/`resume`/`start`/`switch_arm`/`stop`);
+  - пакет и документация: `bin`-точки входа с shebang, отсутствие сторонних импортов в `bin/`, состав `files`, наличие `docs/API.md` и `docs/VERIFICATION.md` и ссылки на них.
+
+Дополнительно:
+
+```sh
+npm run version:check        # version OK: 0.3.1 (...)
+npm pack --dry-run           # 25 файлов, bin/ и docs/ входят в пакет
+node --check bin/ab-lab.mjs  # и остальные 6 файлов bin/**
+```
+
+## 2. Живые проверки HTTP RPC (read-only, 0.3.0)
+
+Сервер: `http://127.0.0.1:28894`, Basic auth `opencode:<пароль из service.json>`, проект 058 (`E:\!CODE_CLUB\2026\058_opencode-go-usage-pin`) как заведомо открытая локация.
+
+| Запрос | Результат |
+|---|---|
+| `POST /api/rpc/u-ab-lab/status?location[directory]=<058>` | HTTP 200, `output.ok=true`, `version=0.3.0`, `rpcVersion=1`, `dataVersion=2`, `projectDir` = папка 058 |
+| `POST /api/rpc/u-ab-lab/report?location[directory]=<058>` | HTTP 200, `markdown` 11 896 символов, `summary` с 21 ключом |
+| Пример PowerShell `Invoke-RestMethod` из `docs/API.md` | PASS: вернулся `output` со статусом |
+| Пример `curl` (URL с `%5Bdirectory%5D`, тело из файла) | PASS: HTTP 200, `output.ok=true` |
+| Без `Authorization` | HTTP 401, `{"_tag":"UnauthorizedError","message":"Authentication required"}` |
+| Неизвестный метод `/api/rpc/u-ab-lab/nope` | HTTP 400, `{"_tag":"RpcError","type":"rpc.method_not_found","message":"Unknown RPC method: u-ab-lab.nope"}` |
+| `saveConfig` с `blockTokens: "abc"` | HTTP 400, `rpc.invalid_input`, `Expected number at ["blockTokens"]`; CLI-подсказка «Проверьте аргументы…» |
+| `status` для несуществующей локации | HTTP 404, `{"_tag":"LocationNotFoundError", ...}`; CLI-подсказка «RPC AB Lab не найден для проекта … Убедитесь, что проект открыт в OpenCode…» |
+| `opencode api post /api/rpc/u-ab-lab/status -d '{"input":{}}'` | Работает как транспорт, но всегда вызывает **локацию по умолчанию** (`C:\Users\akits`), а не текущую папку и не указанный проект; `--param location[directory]=...` в 2.6.6 игнорируется. Это ограничение `opencode api`, а не AB Lab; в `docs/API.md` исправлено |
+
+## 3. Живые проверки CLI `ab-lab` (0.3.0; код CLI в 0.3.1 изменён только в подписях `formatStatus`)
+
+| Команда | Результат |
+|---|---|
+| `ab-lab help` | PASS: справка со всеми командами и опциями |
+| `ab-lab status` (cwd 059, проект открыт в OpenCode) | PASS, exit 0: `AB Lab v0.3.0 · проект E:\!CODE_CLUB\2026\059_opencode-ab-lab`, наблюдение (плечо A) |
+| `ab-lab status --project F:\...\ab-trial` | PASS, exit 0: `exp-b3d36fd3`, плагины B `opencode-dcp@2.0.6`, плечо A, фактические плагины совпадают |
+| `ab-lab status --project <058>` | PASS, exit 0: 28 задач A, 8 исключено (параллельные), 5 предупреждений (данные 0.3.0 загрязнены чужими сессиями — см. раздел 0) |
+| `ab-lab report --json --project F:\...\ab-trial` | PASS: валидный JSON сводки (`version=0.3.0`, `readiness=insufficient`, A=0, B=0, исключений 0; `tasksTotalInExperiment=1` — та самая чужая задача) |
+| `ab-lab config get --project <058>` | PASS: `blockTokens: 150000 · blockTasks: 5 · startArm: A …` |
+| `ab-lab mcp-config` | PASS: JSON с `mcp.servers.ab-lab`, `command: ["node", "C:/Users/akits/AppData/Roaming/npm/node_modules/opencode-ab-lab/bin/ab-lab-mcp.mjs"]` |
+| `ab-lab config set --block-tokens 999 …` | PASS (ожидаемая ошибка): `Ошибка: --block-tokens: минимум 1000, получено 999`, exit 1 |
+| `ab-lab frobnicate` | PASS (ожидаемая ошибка): `Неизвестная команда: frobnicate…`, exit 1 |
+| `OPENCODE_SERVER_URL=http://127.0.0.1:1 ab-lab status` | PASS (ожидаемая ошибка): `Не удалось подключиться к серверу OpenCode … Проверьте, что OpenCode запущен: opencode service status.`, exit 1 |
+| `ab-lab status` для проекта, который ещё не открыт | PASS (ожидаемая ошибка): подсказка «RPC AB Lab не найден для проекта …» |
+
+В 0.3.1 `ab-lab status` для проекта в режиме наблюдения печатает `Проектный конфиг: не требуется (проверяемые плагины не заданы)` вместо сырого `no-tested-plugins` (покрыто тестом).
+
+## 4. Живые проверки MCP (0.3.0; код MCP в 0.3.1 не менялся)
+
+### Через OpenCode
+
+- В `C:\Users\akits\.config\opencode\opencode.jsonc` добавлен сервер:
+  `mcp.servers.ab-lab = { "type": "local", "command": ["node", "C:/Users/akits/AppData/Roaming/npm/node_modules/opencode-ab-lab/bin/ab-lab-mcp.mjs"] }`.
+- В логе OpenCode: `mcp connected server=ab-lab tools=10`.
+- Вызовы `ab_lab_status` через зарегистрированный MCP-сервер вернули валидный JSON для `ab-trial` и для проекта 058.
+
+### Напрямую `node bin/ab-lab-mcp.mjs` (stdio, живой сервер, read-only)
+
+Сценарий: `initialize` → `notifications/initialized` → `tools/list` → `tools/call` (`status`, `config_get`, `report` для 058; `status` для `ab-trial` и 059; заведомо некорректный `config_set`).
+
+Результат: `exit 0`, ответов 8 (уведомление без ответа), `stderr` пуст.
+
+- `initialize`: `serverInfo {name: "ab-lab-mcp", version: "0.3.0"}`, `protocolVersion: "2024-11-05"`.
+- `tools/list`: 10 инструментов (`ab_lab_status`, `ab_lab_report`, `ab_lab_config_get`, `ab_lab_config_set`, `ab_lab_pause`, `ab_lab_resume`, `ab_lab_start`, `ab_lab_stop`, `ab_lab_rate`, `ab_lab_switch_arm`).
+- `ab_lab_status` / `ab_lab_config_get` / `ab_lab_report` для 058: корректные JSON (`version=0.3.0`, `projectDir=058`, `arm=A`, 28 задач A, `tasksIncluded=28`).
+- `ab_lab_status` для `ab-trial`: `projectDir=ab-trial`, `testedPlugins=["opencode-dcp@2.0.6"]`, `arm=A`, `counts.A=0`, `counts.B=0`.
+- `ab_lab_config_set` с `blockTokens: "abc"`: `isError: true`, текст `Ошибка AB Lab: Expected number at ["blockTokens"]` + подсказка проверить аргументы.
+
+## 5. Профиль OpenCode и публикация
+
+Состояние на момент проверок 0.3.0 (для 0.3.1 обновляется после публикации):
+
+- npm: `npm view opencode-ab-lab version dist-tags.latest` → `0.3.0` / `0.3.0`; tarball доступен (HTTP 200).
+- Реальный профиль 0.3.0: `plugins` содержит `opencode-ab-lab@0.3.0`; `opencode plugin list` → `u-ab-lab 0.3.0 opencode-ab-lab@0.3.0`; `/api/plugin` → `features: {server: true, rpc: true, gui: true}`, `state: active`.
+- Лог загрузки: `loading plugin id=opencode-ab-lab@0.3.0 … src/index.ts`, `mcp connected server=ab-lab tools=10`.
+- Глобальная установка 0.3.0: `C:\Users\akits\AppData\Roaming\npm\node_modules\opencode-ab-lab`, шимы `ab-lab`, `ab-lab-mcp` в `%APPDATA%\npm`.
+
+Для 0.3.1 после публикации: `npm publish --access public` (2FA владельца) → дождаться `latest = 0.3.1` → обновить `opencode.jsonc` и `opencode plugin add opencode-ab-lab@0.3.1` → `npm install -g opencode-ab-lab@0.3.1` → проверить `opencode plugin list`, `/api/plugin` (`u-ab-lab 0.3.1`, `{server, rpc, gui}` active), лог загрузки и `mcp connected server=ab-lab tools=10`.
+
+## 6. Проверка изоляции проектов после 0.3.1
+
+Статус: **PENDING** — выполняется после публикации и установки 0.3.1.
+
+План проверки:
+
+- после перезагрузки профиля с `u-ab-lab 0.3.1` создать/выполнить новую сессию в одном открытом проекте и убедиться, что она появилась только в его `events.jsonl`/`tasks.jsonl`/`state.json` и не попала в папки данных других открытых проектов;
+- для чистого пробного A/B-прогона подготовлен проект `F:\SYSTEM_DATA_WIN11\Temp\opencode\ab-trial-v2` (`.opencode/ab-lab.jsonc`: `testedPlugins: ["opencode-dcp@2.0.6"]`, `blockTasks: 1`, `blockTokens: 150000`, `startArm: "A"`; `TASKS.md`, `package.json`, `.gitignore`; чужого `.opencode/opencode.jsonc` нет);
+- проект `ab-trial` (прогон 0.3.0) недействителен: в него попала сессия `ses_d646...` из `E:\!CODE_CLUB\2024\SOVET`; его данные оставлены как историческое свидетельство и в новый замер не входят;
+- переключение A→B и фактическая загрузка `opencode-dcp@2.0.6` в плече B ещё не наблюдались — нужен новый прогон в `ab-trial-v2` (см. раздел 7).
+
+## 7. Что осталось проверить вручную
+
+- [ ] **Изоляция проектов 0.3.1 (живая):** открыть `ab-trial-v2` в OpenCode Desktop, начать сессию в другом проекте — убедиться, что в `ab-trial-v2` она не появилась (и наоборот).
+- [ ] **GUI в OpenCode Desktop 2.6.6:** подтвердить `server-rpc` для GUI-части `ab-lab`, открыть панель из индикатора `AB Lab · …`, изменить настройки плеча B и сохранить, пауза/продолжить, оценка задачи, копирование отчёта, ошибка/офлайн-состояние.
+- [ ] **Реальный A/B-прогон:** в `ab-trial-v2` пройти задачу 1 в плече A (новая корневая сессия), дождаться `session.final`, затем начать новую корневую сессию — должно стать плечо B; проверить, что в B `actual.activeTested` содержит `opencode-dcp`, а в A — пусто; пройти задачи в обоих плечах, оценить `good`/`bad`, проверить `report.md`/`ab-lab report --md`.
+- [ ] **TUI-команды:** `/ab-status`, `/ab-report`, `/ab-rate`, `/ab-pause`, `/ab-stop`.
+- [ ] **Живые изменяющие команды CLI/MCP** на отдельном тестовом проекте (не на активном прогоне): `config set`, `pause`/`resume`, `start`/`stop`, `switch-arm`, `rate`.
+
+## 8. Найденные замечания и что исправлено
+
+1. **Критично (исправлено в 0.3.1):** утечка событий между проектами — см. раздел 0.
+2. **Отчёт (исправлено в 0.3.1):** в шапке `report.md` появилась строка «вне сводки из-за несопоставимых моделей N» для задач, которые не входят в основную сводку B−A, но и не исключены фильтрами.
+3. **CLI (исправлено в 0.3.1):** человекочитаемые подписи `no-tested-plugins` и `error` в `formatStatus`.
+4. **`docs/API.md` (исправлено):** описаны реальные формы ошибок (`UnauthorizedError` 401, `LocationNotFoundError` 404, `RpcError` 400 `rpc.method_not_found`/`rpc.invalid_input`), уточнено, что `opencode api` вызывает локацию по умолчанию и не поддерживает выбор проекта.
+5. **Поведение отчёта (не баг, а правило сопоставимости):** основная сводка B−A считается только по моделям, представленным в обоих плечах; пока задачи есть только в одном плече (или модели не пересекаются), `arms.A/B.tasks` в основной сводке равны 0, а реальные задачи видны в разбивке по моделям и в шапке как «вне сводки…».
+
+## 9. Как повторить
+
+```sh
+cd E:\!CODE_CLUB\2026\059_opencode-ab-lab
+npm test
+npm run version:check
+ab-lab --version
+ab-lab status
+ab-lab status --project F:\SYSTEM_DATA_WIN11\Temp\opencode\ab-trial-v2
+ab-lab report --json --project F:\SYSTEM_DATA_WIN11\Temp\opencode\ab-trial-v2
+ab-lab mcp-config
+```
+
+Для запуска без установленного OpenCode или без влияния на реальный профиль задайте отдельный сервер:
+
+```powershell
+$env:OPENCODE_SERVER_URL = "http://127.0.0.1:28894"
+$env:OPENCODE_SERVER_PASSWORD = "<пароль из service.json>"
+ab-lab status --project "C:\path\to\open-project"
+```
+
+Не запускайте изменяющие команды (`config set`, `stop`, `switch-arm`, `rate`) на проекте с идущим замером, если не хотите начать новый эксперимент или изменить его состояние.

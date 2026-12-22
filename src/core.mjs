@@ -2,7 +2,7 @@
 // Без сети, без файловой системы и без сторонних зависимостей (только встроенный node:crypto).
 import { createHash } from "node:crypto"
 
-export const VERSION = "0.3.0"
+export const VERSION = "0.3.1"
 export const DATA_VERSION = 2
 export const RPC_VERSION = 1
 export const MANAGED_MARKER = "AB-LAB MANAGED FILE (opencode-ab-lab)"
@@ -205,6 +205,35 @@ export function projectKey(directory) {
   const base = (norm.split("/").filter(Boolean).pop() || "project").replace(/[^a-z0-9._-]+/gi, "_").slice(0, 32) || "project"
   const hash = createHash("sha1").update(norm).digest("hex").slice(0, 10)
   return `${base}-${hash}`
+}
+
+/** Сравнение путей двух папок проекта: слэши, хвостовой слэш и регистр Windows-путей (диск/UNC). */
+export function sameDirectory(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !a.trim() || !b.trim()) return false
+  const norm = (v) => {
+    let s = v.trim().replace(/\\/g, "/").replace(/\/+$/, "")
+    if (!s) s = "/"
+    return /^[A-Za-z]:/.test(s) || s.startsWith("//") ? s.toLowerCase() : s
+  }
+  return norm(a) === norm(b)
+}
+
+/**
+ * Относится ли корневая сессия к этому экземпляру плагина.
+ * OpenCode V2 рассылает события сессий всем загруженным экземплярам плагина (все открытые папки),
+ * поэтому чужие session.created нужно отбрасывать по location.directory из события.
+ * Если хост не прислал директорию, событие не отбрасывается (поведение до 0.3.1).
+ */
+export function sessionBelongsToProject(data, projectDir) {
+  if (!data || typeof data !== "object") return false
+  const raw =
+    data.location && typeof data.location.directory === "string" && data.location.directory
+      ? data.location.directory
+      : typeof data.directory === "string" && data.directory
+        ? data.directory
+        : ""
+  if (!raw) return true
+  return sameDirectory(raw, projectDir)
 }
 
 // ---------------------------------------------------------------- arms & state
@@ -1039,13 +1068,15 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
   if (requireCheck && (cleanOnlyA.length || cleanOnlyB.length)) warnings.push("Наборы моделей в плечах различаются — учитывайте это при анализе.")
   if (cleanAll.length > 0 && qualityRated === 0) warnings.push("Качество выполнения задач не оценено: оцените результат задач командой `/ab-rate good|bad|1-5` или в панели AB Lab.")
 
+  const excludedTotal = excluded.mismatch.length + excluded.unknown.length + excluded.parallel.length + otherExperimentCount
+  const notComparable = Math.max(0, expTasks.length - (A.tasks + B.tasks) - excludedTotal)
   const lines = []
   lines.push(`# AB Lab — отчёт A/B замера (opencode-ab-lab v${version})`)
   lines.push("")
   lines.push(`- Сформирован: ${isoLocal(generatedAt)}`)
   lines.push(`- Проект: \`${projectDir || "—"}\``)
   lines.push(`- Эксперимент: ${experimentId ? `\`${experimentId}\`` : "— (наблюдение, без проверяемых плагинов)"}${config.testedPlugins.length ? " · плагины B: " + config.testedPlugins.map((p) => `\`${p}\``).join(", ") : ""}`)
-  lines.push(`- Время всех замеров: ${expTasks.length} задач (в сравнении ${A.tasks + B.tasks}, исключено ${excluded.mismatch.length + excluded.unknown.length + excluded.parallel.length + otherExperimentCount})`)
+  lines.push(`- Время всех замеров: ${expTasks.length} задач (в сравнении ${A.tasks + B.tasks}, исключено ${excludedTotal}${notComparable > 0 ? `, вне сводки из-за несопоставимых моделей ${notComparable}` : ""})`)
   lines.push(`- Модели в замерах: ${modelsInExperiment.length ? modelsInExperiment.join(", ") : "пока нет данных"}`)
   lines.push(`- Плечо A: стандартная работа, без проверяемых плагинов (базовый замер)`)
   lines.push(`- Плечо B: стандартная работа + проверяемые плагины${config.testedPlugins.length ? ": " + config.testedPlugins.map((p) => `\`${p}\``).join(", ") : " (не заданы)"}`)

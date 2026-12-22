@@ -50,7 +50,17 @@ export function formatStatus(s) {
     `Готовность: ${readiness.label || "—"} · задач A=${arms.A ? arms.A.tasks : 0}, B=${arms.B ? arms.B.tasks : 0} · исключено: ${excluded || 0} (плечо ${ex.mismatch || 0}, не проверено ${ex.unknown || 0}, параллельно ${ex.parallel || 0}, др. эксп. ${ex.otherExperiment || 0})`,
   )
   if (s.toggle && s.toggle.status && !["unchanged", "written"].includes(s.toggle.status)) {
-    const note = s.toggle.status === "foreign" ? "чужой .opencode/opencode.jsonc — не трогаю, переключение не работает" : s.toggle.status === "disabled" ? "manageProjectConfig=false" : s.toggle.message || s.toggle.status
+    const t = s.toggle
+    const note =
+      t.status === "foreign"
+        ? "чужой .opencode/opencode.jsonc — не трогаю, переключение не работает"
+        : t.status === "disabled"
+          ? "manageProjectConfig=false"
+          : t.status === "no-tested-plugins"
+            ? "не требуется (проверяемые плагины не заданы)"
+            : t.status === "error"
+              ? `ошибка: ${t.message || "не удалось записать"}`
+              : t.message || t.status
     lines.push(`Проектный конфиг: ${note}`)
   }
   const warnings = Array.isArray(s.warnings) ? s.warnings : Array.isArray(sm.warnings) ? sm.warnings : []

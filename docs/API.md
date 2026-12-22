@@ -20,7 +20,12 @@ AB Lab (`opencode-ab-lab`, начиная с 0.3.0) даёт три програ
 - **Авторизация:** HTTP Basic `opencode:<password>`; пароль лежит в `~/.config/opencode/service.json` (поле `password`), порт — в его поле `port` или по умолчанию `28894`.
 - **Тело запроса:** `{"input": { ... }}`.
 - **Ответ:** `{"output": { ... }}` (результат метода).
-- **Ошибка:** HTTP 4xx/5xx и JSON `{"_tag":"RpcError","type":"rpc.invalid_input","message":"..."}`; типы: `rpc.invalid_input`, `rpc.method_not_found`, `rpc.unavailable`, `rpc.internal`.
+- **Ошибка:** HTTP 4xx/5xx и JSON. Наблюдаемые на OpenCode 2.6.6 формы:
+  - `400` + `{"_tag":"RpcError","type":"rpc.invalid_input","message":"..."}` — вход не прошёл схему RPC;
+  - `400` + `{"_tag":"RpcError","type":"rpc.method_not_found","message":"Unknown RPC method: u-ab-lab.<method>"}` — неизвестный метод;
+  - `404` + `{"_tag":"LocationNotFoundError","location":{"directory":"..."},"message":"Location not found: ..."}` — проект не открыт в OpenCode (его экземпляр плагина не загружен);
+  - `401` + `{"_tag":"UnauthorizedError","message":"Authentication required"}` — неверный или отсутствующий пароль.
+  - Внутренние ошибки метода могут приходить как `RpcError` с типом `rpc.internal` или `rpc.unavailable`.
 - **Проект (location):** RPC-экземпляр AB Lab создаётся для каждой открытой папки проекта, поэтому для вызовов по конкретному проекту передавайте query-параметр в скобочной форме:
   `?location[directory]=<url-encoded абсолютный путь к папке проекта>`.
   Проект должен быть открыт в OpenCode (Desktop или CLI), иначе его экземпляр плагина не активен и RPC вернёт ошибку.
@@ -58,7 +63,7 @@ curl -s -u "opencode:$PASSWORD" -H "Content-Type: application/json" \
   "http://127.0.0.1:28894/api/rpc/u-ab-lab/saveConfig?location%5Bdirectory%5D=$(python -c 'import urllib.parse;print(urllib.parse.quote(r"/home/me/project", safe=""))')"
 ```
 
-Через CLI OpenCode (проект — текущая папка/локация сервера):
+Через CLI OpenCode (вызов уходит в **локацию по умолчанию**, обычно домашняя папка `~` — не в текущую папку и не в выбранный проект):
 
 ```powershell
 opencode api post /api/rpc/u-ab-lab/status -d '{"input":{}}'
@@ -77,7 +82,7 @@ const res = await fetch("http://127.0.0.1:28894/api/rpc/u-ab-lab/status", {
 const { output } = await res.json()
 ```
 
-> `opencode api` не всегда позволяет явно задать location проекта; для адресных вызовов по проекту используйте CLI `ab-lab --project <dir>` / MCP-параметр `project` или HTTP с `location[directory]`.
+> Проверено на OpenCode 2.6.6: `opencode api` не позволяет переопределить location проекта (`--param location[directory]=...` игнорируется, вызов идёт в локацию по умолчанию). Для адресных вызовов по проекту используйте CLI `ab-lab --project <dir>` / MCP-параметр `project` или HTTP с `location[directory]`.
 
 ---
 
@@ -207,3 +212,9 @@ MCP-сервер работает по stdio (JSON-RPC 2.0, newline-delimited) �
 - Пароль сервиса хранится в `~/.config/opencode/service.json` и используется только для Basic-аутентификации локального сервера; не публикуйте его и не передавайте в чаты.
 - CLI/MCP не читают и не изменяют файлы проекта напрямую: все изменения идут через RPC AB Lab (`.opencode/ab-lab.jsonc`, управляемый `.opencode/opencode.jsonc` с резервной копией `.bak`, папка данных плагина).
 - MCP-инструменты меняют состояние только по явному вызову; `ab_lab_stop` возвращает проектный конфиг в стандарт (плечо A).
+
+---
+
+## 5. Проверка и тесты
+
+Подробный отчёт о проверках 0.3.0 (автотесты, живые RPC/CLI/MCP-проверки, пробный A/B-прогон, что осталось вручную) — в [docs/VERIFICATION.md](VERIFICATION.md).

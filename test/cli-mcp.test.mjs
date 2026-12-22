@@ -633,6 +633,395 @@ test("MCP e2e: bin/ab-lab-mcp.mjs по stdio с локальным mock HTTP-RPC
   )
 })
 
+// ------------------------------------------------------------------ extended CLI / RPC / format / MCP coverage
+
+test("CLI parseArgv: -h, --, булевы --flag=value, повторы опций и ошибки", () => {
+  assert.deepEqual(parseArgv([]), { positionals: [], flags: {} })
+  assert.equal(parseArgv(["-h"]).flags.help, true)
+  assert.deepEqual(parseArgv(["-"]).positionals, ["-"])
+  const p = parseArgv(["config", "set", "--start-arm", "A", "--start-arm=b", "--json=false", "--", "--not-a-flag"])
+  assert.deepEqual(p.positionals, ["config", "set", "--not-a-flag"])
+  assert.equal(p.flags.startArm, "b")
+  assert.equal(p.flags.json, false)
+  assert.equal(parseArgv(["--json=true"]).flags.json, true)
+  assert.throws(() => parseArgv(["--block-tokens"]), CliError)
+  assert.throws(() => parseArgv(["--json=maybe"]), (e) => e instanceof CliError && e.message.includes("true или false"))
+  assert.throws(() => parseArgv(["--=x"]), CliError)
+})
+
+test("CLI buildConfigPatch: алиасы bool, пробелы/подчёркивания в числах, границы, список плагинов", () => {
+  const patch = buildConfigPatch({
+    plugins: ["a@1\nb@2", "a@1, c"],
+    blockTokens: "1 000",
+    blockTasks: "1_000",
+    previewChars: "0",
+    startArm: " a ",
+    manageProjectConfig: "yes",
+    paused: "да",
+    enabled: "off",
+  })
+  assert.deepEqual(patch, {
+    testedPlugins: ["a@1", "b@2", "c"],
+    blockTokens: 1000,
+    blockTasks: 1000,
+    promptPreviewChars: 0,
+    startArm: "A",
+    manageProjectConfig: true,
+    paused: true,
+    enabled: false,
+  })
+  assert.deepEqual(buildConfigPatch({ blockTokens: "1_000_000_000", enabled: "нет", paused: "on" }), {
+    blockTokens: 1000000000,
+    enabled: false,
+    paused: true,
+  })
+  for (const bad of [
+    { blockTokens: "1000000001" },
+    { blockTokens: "999" },
+    { blockTasks: "1.5" },
+    { blockTasks: "1001" },
+    { previewChars: "-1" },
+    { previewChars: "301" },
+    { startArm: "AB" },
+    { enabled: "2" },
+  ]) {
+    assert.throws(() => buildConfigPatch(bad), CliError, JSON.stringify(bad))
+  }
+})
+
+test("CLI runCli: --json изменяющих команд, config get JSON, --md, приоритет проекта, help и ошибки", async () => {
+  const seq = [
+    [["pause"], "pause", { paused: true }, "Измерения приостановлены."],
+    [["resume"], "pause", { paused: false }, "Измерения возобновлены."],
+    [["start"], "saveConfig", { enabled: true }, "Сбор запущен."],
+    [["stop"], "stopExperiment", {}, "Эксперимент остановлен"],
+    [["switch-arm"], "switchArm", {}, "Плечо переключено"],
+    [["rate", "5"], "rate", { rating: "5" }, "Оценка сохранена"],
+  ]
+  for (const [argv, method, input, message] of seq) {
+    const io = capturingIo()
+    const rpc = fakeRpc()
+    assert.equal(await runCli(argv, { ...io, rpc, env: {}, cwd: "E:/cwd" }), 0, argv.join(" "))
+    assert.equal(rpc.calls.at(-1).method, method)
+    assert.deepEqual(rpc.calls.at(-1).input, input)
+    assert.ok(io.out.includes(message), `${argv.join(" ")}: ${io.out.slice(0, 80)}`)
+
+    const ioJ = capturingIo()
+    const rpcJ = fakeRpc()
+    assert.equal(await runCli([...argv, "--json"], { ...ioJ, rpc: rpcJ, env: {}, cwd: "E:/cwd" }), 0, argv.join(" ") + " --json")
+    const parsed = JSON.parse(ioJ.out)
+    assert.equal(parsed.version, VERSION)
+  }
+  const ioRate = capturingIo()
+  assert.equal(await runCli(["rate", "bad", "--json"], { ...ioRate, rpc: fakeRpc(), env: {}, cwd: "E:/cwd" }), 0)
+  const rated = JSON.parse(ioRate.out)
+  assert.equal(rated.rating, "bad")
+  assert.equal(rated.ratedTask, "s1:t1")
+
+  const ioCfg = capturingIo()
+  assert.equal(await runCli(["config", "get", "--json"], { ...ioCfg, rpc: fakeRpc(), env: {}, cwd: "E:/cwd" }), 0)
+  const cfg = JSON.parse(ioCfg.out)
+  assert.equal(cfg.config.blockTokens, 150000)
+  assert.equal(cfg.summary, undefined)
+
+  const ioCfgDefault = capturingIo()
+  assert.equal(await runCli(["config"], { ...ioCfgDefault, rpc: fakeRpc(), env: {}, cwd: "E:/cwd" }), 0)
+  assert.ok(ioCfgDefault.out.includes("blockTokens: 150000"))
+
+  const ioBadCfg = capturingIo()
+  assert.equal(await runCli(["config", "nope"], { ...ioBadCfg, rpc: fakeRpc(), env: {}, cwd: "E:/cwd" }), 1)
+  assert.ok(ioBadCfg.err.includes("Неизвестная подкоманда config"))
+
+  const ioMd = capturingIo()
+  const rpcMd = fakeRpc((method) => (method === "report" ? { markdown: "без перевода строки" } : makeStatus()))
+  assert.equal(await runCli(["report", "--md"], { ...ioMd, rpc: rpcMd, env: {}, cwd: "E:/cwd" }), 0)
+  assert.equal(ioMd.out, "без перевода строки\n")
+
+  const ioProject = capturingIo()
+  const rpcProject = fakeRpc()
+  const env = { AB_LAB_PROJECT: "env-proj" }
+  assert.equal(await runCli(["status", "--project", "flag-proj", "--json"], { ...ioProject, rpc: rpcProject, env, cwd: "E:/base" }), 0)
+  assert.equal(rpcProject.calls.at(-1).opts.project, path.resolve("E:/base", "flag-proj"))
+  assert.equal(await runCli(["status", "--json"], { ...ioProject, rpc: rpcProject, env, cwd: "E:/base" }), 0)
+  assert.equal(rpcProject.calls.at(-1).opts.project, path.resolve("E:/base", "env-proj"))
+
+  for (const argv of [[], ["help"], ["-h"], ["--help"]]) {
+    const ioHelp = capturingIo()
+    assert.equal(await runCli(argv, ioHelp), 0)
+    assert.ok(ioHelp.out.startsWith("ab-lab — CLI"), argv.join(" "))
+    assert.ok(ioHelp.out.includes("mcp-config"))
+  }
+
+  const ioMcp = capturingIo()
+  assert.equal(await runCli(["mcp-config"], { ...ioMcp, mcpEntry: "C:\\tools\\pkg\\bin\\ab-lab-mcp.mjs" }), 0)
+  assert.equal(JSON.parse(ioMcp.out).mcp.servers["ab-lab"].command[1], "C:/tools/pkg/bin/ab-lab-mcp.mjs")
+  assert.equal(JSON.parse(ioMcp.out).mcp.servers["ab-lab"].command[0], "node")
+})
+
+test("rpc-client: OPENCODE_CONFIG_DIR, битый service.json, 401/500, ответ без обёртки и ошибки fetch", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ab-lab-cli2-"))
+  try {
+    const dir = path.join(tmp, "custom-cfg")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, "service.json"), JSON.stringify({ password: "p", port: 28990, host: "localhost" }))
+    const srv = discoverServer({ OPENCODE_CONFIG_DIR: dir }, tmp)
+    assert.equal(srv.url, "http://localhost:28990")
+    assert.equal(srv.password, "p")
+    assert.equal(srv.source, path.join(dir, "service.json"))
+
+    fs.writeFileSync(path.join(dir, "service.json"), "{broken")
+    assert.throws(() => discoverServer({ OPENCODE_CONFIG_DIR: dir }, tmp), (e) => e instanceof RpcClientError && e.hint.includes("повреждён"))
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+
+  const seen = []
+  let mode = "envelope"
+  await withMockServer(
+    (req, res) => {
+      let body = ""
+      req.on("data", (c) => (body += c))
+      req.on("end", () => {
+        seen.push({ auth: req.headers.authorization, body: JSON.parse(body || "{}") })
+        if (mode === "envelope") {
+          res.setHeader("Content-Type", "application/json")
+          res.end(JSON.stringify({ output: { version: VERSION } }))
+        } else if (mode === "plain") {
+          res.setHeader("Content-Type", "application/json")
+          res.end(JSON.stringify({ ok: true, value: 42 }))
+        } else if (mode === "auth") {
+          res.statusCode = 401
+          res.setHeader("Content-Type", "application/json")
+          res.end(JSON.stringify({ _tag: "UnauthorizedError", message: "Authentication required" }))
+        } else {
+          res.statusCode = 500
+          res.statusMessage = "Boom"
+          res.end("not json")
+        }
+      })
+    },
+    async (url) => {
+      const env = { OPENCODE_SERVER_URL: url, OPENCODE_SERVER_PASSWORD: "pw" }
+      assert.deepEqual(await rpcCall("status", {}, { env }), { version: VERSION })
+      assert.equal(seen.at(-1).auth, "Basic " + Buffer.from("opencode:pw").toString("base64"))
+      assert.deepEqual(seen.at(-1).body, { input: {} })
+
+      mode = "plain"
+      assert.deepEqual(await rpcCall("status", {}, { server: { url, password: "" }, env: { OPENCODE_SERVER_URL: "http://127.0.0.1:1" } }), { ok: true, value: 42 })
+      assert.equal(seen.at(-1).auth, undefined)
+
+      mode = "auth"
+      await assert.rejects(
+        () => rpcCall("status", {}, { env }),
+        (e) => e instanceof RpcClientError && e.status === 401 && e.message === "Authentication required" && e.hint.includes("пароль"),
+      )
+      mode = "boom"
+      await assert.rejects(
+        () => rpcCall("status", {}, { env }),
+        (e) => e instanceof RpcClientError && e.status === 500 && e.message === "Boom",
+      )
+      await assert.rejects(
+        () =>
+          rpcCall("status", {}, {
+            server: { url, password: "" },
+            fetchImpl: async () => {
+              const e = new Error("fetch failed")
+              e.cause = { message: "connect ECONNREFUSED" }
+              throw e
+            },
+          }),
+        (e) => e instanceof RpcClientError && e.message.includes("ECONNREFUSED") && e.hint.includes("opencode service status"),
+      )
+      await assert.rejects(() => rpcCall("status", {}, { server: { url, password: "" }, fetchImpl: null }), (e) => e instanceof RpcClientError && e.message.includes("Node.js 20+"))
+    },
+  )
+  try {
+    await rpcCall("status", {}, { env: { OPENCODE_SERVER_URL: "http://127.0.0.1:1", OPENCODE_SERVER_PASSWORD: "x" }, timeoutMs: 500 })
+    assert.fail("должно упасть")
+  } catch (e) {
+    assert.ok(e instanceof RpcClientError)
+    assert.equal(e.status, 0)
+    assert.ok(e.hint.includes("opencode service status"))
+  }
+})
+
+test("format: остановлен/пауза/наблюдение, неизвестные плагины, blockTasks=0, отчёт без предупреждений", () => {
+  const base = makeStatus()
+  assert.ok(formatStatus({ ...base, enabled: false }).includes("Сбор: остановлен"))
+  assert.ok(formatStatus({ ...base, paused: true }).includes("Сбор: пауза"))
+  assert.ok(
+    formatStatus({ ...base, experiment: { ...base.experiment, observeOnly: true } }).includes("Сбор: наблюдение (плечо A, плагины B не заданы)"),
+  )
+  const unknown = formatStatus({ ...base, actual: { ...base.actual, known: false, matched: false } })
+  assert.ok(unknown.includes("фактические плагины: не удалось проверить"))
+  assert.ok(!unknown.includes("Не загружены"))
+  const zeroTasks = formatStatus({ ...base, block: { ...base.block, blockTasks: 0 } })
+  assert.ok(zeroTasks.includes("2 / ∞ задач"))
+  assert.ok(formatStatus({ ...base, toggle: { status: "disabled" } }).includes("manageProjectConfig=false"))
+  assert.ok(formatStatus({ ...base, toggle: { status: "no-tested-plugins" } }).includes("Проектный конфиг: не требуется (проверяемые плагины не заданы)"))
+  assert.ok(formatStatus({ ...base, toggle: { status: "error", message: "disk full" } }).includes("Проектный конфиг: ошибка: disk full"))
+  assert.ok(!formatStatus({ ...base, warnings: [], summary: { ...base.summary, warnings: [] } }).includes("Предупреждений:"))
+
+  const cfg = formatConfig({ ...base, config: { ...base.config, testedPlugins: [], blockTasks: 0 } })
+  assert.ok(cfg.includes("Проверяемые плагины (B): не заданы"))
+  assert.ok(cfg.includes("blockTasks: 0 (выключен)"))
+
+  const s = makeSummary()
+  const clean = {
+    ...s,
+    warnings: [],
+    tasksExcluded: { mismatch: 0, unknown: 0, parallel: 0, otherExperiment: 0 },
+    models: [{ model: MODEL, tasksA: 3, tasksB: 3, avgTokensPerTaskA: 50000, avgTokensPerTaskB: 30000, deltaTokensPerTask: "-40,0%" }],
+  }
+  const rep = formatReport(clean)
+  assert.ok(rep.includes("Предупреждений нет."))
+  assert.ok(!rep.includes("Исключено из сравнения"))
+  assert.ok(!rep.includes("По моделям"))
+  assert.ok(rep.includes("Полный отчёт"))
+  assert.equal(formatReport(null), "null")
+})
+
+test("MCP: некорректные сообщения JSON-RPC, уведомления, полный config_set, rating и отсутствие rpc", async () => {
+  assert.throws(() => createMcpHandler({}), /rpc function is required/)
+  const rpc = fakeRpc()
+  const { handleMessage } = createMcpHandler({ rpc, version: VERSION, env: {}, cwd: "E:/cwd" })
+
+  for (const bad of [null, [], "x"]) {
+    const r = await handleMessage(bad)
+    assert.equal(r.error.code, -32600)
+    assert.equal(r.id, null)
+  }
+  assert.equal(await handleMessage({ jsonrpc: "2.0", method: 123 }), null)
+  const invalidWithId = await handleMessage({ jsonrpc: "2.0", id: 9, method: 123 })
+  assert.equal(invalidWithId.error.code, -32600)
+  assert.equal(invalidWithId.id, 9)
+  assert.equal(await handleMessage({ jsonrpc: "2.0", method: "notifications/cancelled", params: {} }), null)
+  assert.equal(await handleMessage({ jsonrpc: "2.0", method: "tools/list" }), null)
+
+  const call = (name, args) => handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })
+  const parse = (r) => JSON.parse(r.result.content[0].text)
+
+  let r = await call("ab_lab_status", undefined)
+  assert.equal(parse(r).version, VERSION)
+  r = await call("ab_lab_report", { markdown: false })
+  assert.equal(parse(r).readiness.level, "first")
+  r = await call("ab_lab_rate", { rating: 5 })
+  assert.deepEqual(rpc.calls.at(-1).input, { rating: "5" })
+  assert.equal(parse(r).rating, "5")
+  assert.equal(parse(r).ratedTask, "s1:t1")
+  r = await call("ab_lab_rate", { rating: "" })
+  assert.equal(r.result.isError, true)
+
+  r = await call("ab_lab_config_set", {
+    project: "E:/explicit",
+    testedPlugins: ["a@1", 2, " b@2 ", ""],
+    blockTokens: 200000,
+    blockTasks: 0,
+    startArm: "B",
+    promptPreviewChars: 50,
+    manageProjectConfig: false,
+    paused: true,
+    enabled: true,
+  })
+  assert.ok(!r.result.isError)
+  assert.deepEqual(rpc.calls.at(-1).input, {
+    testedPlugins: ["a@1", "b@2"],
+    blockTokens: 200000,
+    blockTasks: 0,
+    startArm: "B",
+    promptPreviewChars: 50,
+    manageProjectConfig: false,
+    paused: true,
+    enabled: true,
+  })
+  r = await call("ab_lab_config_set", { testedPlugins: "not-an-array" })
+  assert.equal(r.result.isError, true)
+  const badParams = await handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/call", params: [] })
+  assert.equal(badParams.error.code, -32602)
+})
+
+test("MCP e2e: parse error, ping, report markdown, pause/resume/start/switch_arm/stop", async () => {
+  const requests = []
+  await withMockServer(
+    (req, res) => {
+      let body = ""
+      req.on("data", (c) => (body += c))
+      req.on("end", () => {
+        const url = new URL(req.url, "http://localhost")
+        const m = /^\/api\/rpc\/u-ab-lab\/([^/]+)$/.exec(url.pathname)
+        const method = m ? decodeURIComponent(m[1]) : ""
+        const input = JSON.parse(body || "{}").input || {}
+        requests.push({ method, input })
+        res.setHeader("Content-Type", "application/json")
+        if (method === "report") res.end(JSON.stringify({ output: { markdown: "# report\n", summary: makeSummary() } }))
+        else if (method === "pause") res.end(JSON.stringify({ output: makeStatus({ paused: !!input.paused }) }))
+        else if (method === "saveConfig") res.end(JSON.stringify({ output: makeStatus({ enabled: !!input.enabled }) }))
+        else if (method === "stopExperiment") res.end(JSON.stringify({ output: makeStatus({ enabled: false, stopped: true }) }))
+        else if (method === "switchArm") res.end(JSON.stringify({ output: makeStatus({ arm: "B" }) }))
+        else res.end(JSON.stringify({ output: makeStatus() }))
+      })
+    },
+    async (url) => {
+      const child = spawn(process.execPath, [path.join(root, "bin", "ab-lab-mcp.mjs")], {
+        cwd: root,
+        env: { ...process.env, OPENCODE_SERVER_URL: url, OPENCODE_SERVER_PASSWORD: "pw", AB_LAB_PROJECT: "E:/demo/project" },
+        stdio: ["pipe", "pipe", "pipe"],
+      })
+      let out = ""
+      let err = ""
+      child.stdout.on("data", (d) => (out += d.toString()))
+      child.stderr.on("data", (d) => (err += d.toString()))
+      const payload = [
+        "{not json",
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "ab_lab_report", arguments: { markdown: true } } }),
+        JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "ab_lab_pause", arguments: {} } }),
+        JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "ab_lab_resume", arguments: {} } }),
+        JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "ab_lab_start", arguments: {} } }),
+        JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "ab_lab_switch_arm", arguments: {} } }),
+        JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "ab_lab_stop", arguments: {} } }),
+      ].join("\n")
+      child.stdin.end(payload + "\n")
+      const code = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("MCP child timeout\n" + err)), 15000)
+        child.on("close", (c) => {
+          clearTimeout(timer)
+          resolve(c)
+        })
+      })
+      assert.equal(code, 0, "exit code; stderr: " + err)
+      const responses = out
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((l) => JSON.parse(l))
+      assert.equal(responses.length, 8)
+      assert.equal(responses[0].id, null)
+      assert.equal(responses[0].error.code, -32700)
+      assert.deepEqual(responses[1].result, {})
+      assert.equal(responses[2].result.content[0].text, "# report\n")
+      assert.equal(JSON.parse(responses[3].result.content[0].text).paused, true)
+      assert.equal(JSON.parse(responses[4].result.content[0].text).paused, false)
+      assert.equal(JSON.parse(responses[5].result.content[0].text).enabled, true)
+      assert.equal(JSON.parse(responses[6].result.content[0].text).arm, "B")
+      assert.equal(JSON.parse(responses[7].result.content[0].text).enabled, false)
+      assert.deepEqual(
+        requests.map((x) => x.method),
+        ["report", "pause", "pause", "saveConfig", "switchArm", "stopExperiment"],
+      )
+    },
+  )
+})
+
+test("документация: docs/VERIFICATION.md есть и связана из README, CONTRIBUTING, PUBLISHING", () => {
+  const verification = fs.readFileSync(path.join(root, "docs", "VERIFICATION.md"), "utf8")
+  for (const needle of ["npm test", "PASS", "UNKNOWN", "ab-lab", "ab-lab-mcp", "OpenCode Desktop"]) {
+    assert.ok(verification.includes(needle), `docs/VERIFICATION.md содержит ${needle}`)
+  }
+  for (const rel of ["README.md", "CONTRIBUTING.md", "PUBLISHING.md", "docs/API.md"]) {
+    assert.ok(fs.readFileSync(path.join(root, rel), "utf8").includes("docs/VERIFICATION.md"), `${rel} ссылается на docs/VERIFICATION.md`)
+  }
+})
+
 // ------------------------------------------------------------------ package / guard
 
 test("пакет 0.3.0: bin-точки входа, files, зависимости и документация API", () => {
