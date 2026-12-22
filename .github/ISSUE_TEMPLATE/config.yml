@@ -1,7 +1,7 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Telegram — @uNewsLog
-    url: https://t.me/uNewsLog
+  - name: Telegram — @SunPole
+    url: https://t.me/SunPole
     about: Questions, ideas and plugin updates. Never post secrets, tokens or private data.
   - name: Security policy
     url: https://github.com/sunpole/opencode-ab-lab/security/policy

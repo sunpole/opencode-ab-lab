@@ -11,14 +11,14 @@ This repository is one of the OpenCode plugins by **Anton Mahomedov (@sunpole)**
 | **AB Lab** | A/B measurement of OpenCode optimization plugins on real projects: local logs, AI-readable report, CLI and MCP | [`opencode-ab-lab`](https://www.npmjs.com/package/opencode-ab-lab) | [`sunpole/opencode-ab-lab`](https://github.com/sunpole/opencode-ab-lab) |
 | **Prompt Fixer** | Proofreads Russian prompts before sending: typos, wrong keyboard layout, spacing and punctuation, with a review panel | [`opencode-prompt-fixer`](https://www.npmjs.com/package/opencode-prompt-fixer) | [`sunpole/opencode-prompt-fixer`](https://github.com/sunpole/opencode-prompt-fixer) |
 
-Contacts: **GitHub Issues** in the relevant repository · **Telegram:** [@uNewsLog](https://t.me/uNewsLog) · **Maintainer:** [@sunpole](https://github.com/sunpole).
+Contacts: **GitHub Issues** in the relevant repository · **Telegram:** [@SunPole](https://t.me/SunPole) · **Maintainer:** [@sunpole](https://github.com/sunpole).
 
 ## 1. GitHub presentation
 
 Every repository keeps the same public surface:
 
 - `README.md` — first screen: badges, current status, **Why use it**, real screenshot, **Quick start**, features, configuration, verification limits, contributing/contacts, license.
-- Badges on the first screen: npm version, MIT license, tests count, Telegram [@uNewsLog](https://t.me/uNewsLog).
+- Badges on the first screen: npm version, MIT license, tests count, Telegram [@SunPole](https://t.me/SunPole).
 - `LICENSE` (MIT), `CHANGELOG.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CREDITS.md`, `PUBLISHING.md`.
 - `.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/bug_report.yml`, `.github/ISSUE_TEMPLATE/feature_request.yml`, `.github/ISSUE_TEMPLATE/config.yml` with Telegram and security links.
 - `docs/PLUGIN_STANDARD.md` (this file), `docs/MEDIA.md`, `docs/VERIFICATION.md` (where the plugin has verification records).

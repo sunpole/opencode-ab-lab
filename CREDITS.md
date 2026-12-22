@@ -2,7 +2,7 @@
 
 ## Author and maintainer
 
-- **Anton Mahomedov (sunpole)** — [github.com/sunpole](https://github.com/sunpole) · Telegram [@uNewsLog](https://t.me/uNewsLog)
+- **Anton Mahomedov (sunpole)** — [github.com/sunpole](https://github.com/sunpole) · Telegram [@SunPole](https://t.me/SunPole)
 
 ## AI-assisted development
 
