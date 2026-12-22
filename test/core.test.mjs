@@ -663,8 +663,15 @@ test("отчёт: только плечо A до первых задач B — �
   assert.equal(summary.models.length, 1)
   assert.equal(summary.models[0].tasksA, 1)
   assert.equal(summary.models[0].tasksB, 0)
+  assert.equal(summary.models[0].deltaTokensPerTask, "—", "без задач в B разница B−A не считается")
+  assert.equal(summary.delta.avgTokensPerTask, "—", "в observe-only/одном плече дельта — прочерк, а не −100%")
+  assert.equal(summary.delta.avgFreshPerTask, "—")
+  assert.ok(!Object.values(summary.delta).some((v) => String(v).includes("100,0%")), "нет ложной экономии −100% при пустом плече B")
   assert.ok(summary.warnings.some((w) => w.includes("Наборы моделей в плечах различаются")))
   assert.ok(markdown.includes("1 задач (в сравнении 0, исключено 0, вне сводки из-за несопоставимых моделей 1)"))
+  // при пустом B в таблице отчёта тоже прочерки вместо −100%
+  const tableRow = markdown.split("\n").find((l) => l.startsWith("| Токенов на задачу"))
+  assert.ok(tableRow && tableRow.endsWith("| — |"), "в markdown-таблице дельта — прочерк: " + tableRow)
 })
 
 test("отчёт: несовпадение плеча, неизвестная проверка и параллельные сессии исключаются из сравнения", () => {
@@ -830,6 +837,11 @@ test("GUI-манифест и локали: версия, capability server-rpc,
   assert.equal(/(?:^|[{,\s])p\s*:\s*\d/.test(gui), false, "в ui.* используется pad, а не p")
   assert.ok(gui.includes("pad: 10"), "pad у карточек")
   assert.ok(gui.includes("pad: 12"), "pad у корня панели")
+  assert.ok(gui.includes("pad: 8"), "pad у вложенных плашек")
+  assert.equal(gui.includes("AB Lab 0.2.x"), false, "в футере загрузки нет устаревшей версии 0.2.x")
+  assert.ok(gui.includes("hdr.filter(Boolean)"), "в header row не передаются null-дети")
+  assert.ok(gui.includes("status-info-bg"), "плашка observe-only имеет видимый фон")
+  for (const c of ["settings", "controls", "result"]) assert.ok(gui.includes(`feedback("${c}")`), `feedback в карточке ${c}`)
 })
 
 test("защита: в исходниках плагина нет сети, запуска процессов и eval; зависимости и файлы пакета корректны", () => {

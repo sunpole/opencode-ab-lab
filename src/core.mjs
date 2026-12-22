@@ -2,7 +2,7 @@
 // Без сети, без файловой системы и без сторонних зависимостей (только встроенный node:crypto).
 import { createHash } from "node:crypto"
 
-export const VERSION = "0.3.2"
+export const VERSION = "0.3.3"
 export const DATA_VERSION = 2
 export const RPC_VERSION = 1
 export const MANAGED_MARKER = "AB-LAB MANAGED FILE (opencode-ab-lab)"
@@ -1025,6 +1025,7 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
     const sub = cleanAll.filter((t) => modelOf(t) === model)
     const sa = summarize(sub, "A")
     const sb = summarize(sub, "B")
+    const pair = sa.tasks > 0 && sb.tasks > 0
     return {
       model,
       tasksA: sa.tasks,
@@ -1033,10 +1034,13 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
       avgTokensPerTaskB: sb.avgTokensPerTask,
       avgFreshPerTaskA: sa.avgFreshPerTask,
       avgFreshPerTaskB: sb.avgFreshPerTask,
-      deltaTokensPerTask: fmtDelta(sa.avgTokensPerTask, sb.avgTokensPerTask, "num"),
-      deltaFreshPerTask: fmtDelta(sa.avgFreshPerTask, sb.avgFreshPerTask, "num"),
+      deltaTokensPerTask: pair ? fmtDelta(sa.avgTokensPerTask, sb.avgTokensPerTask, "num") : "—",
+      deltaFreshPerTask: pair ? fmtDelta(sa.avgFreshPerTask, sb.avgFreshPerTask, "num") : "—",
     }
   })
+  // Разница B−A имеет смысл только когда задачи есть в обоих плечах: иначе «−100%» от пустого B вводит в заблуждение.
+  const comparablePair = A.tasks > 0 && B.tasks > 0
+  const deltaCell = (key, kind) => (comparablePair ? fmtDelta(A[key], B[key], kind) : "—")
 
   const readiness = readinessFor(A.tasks, B.tasks)
   const qualityRated = A.rated + B.rated
@@ -1100,11 +1104,11 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
   lines.push("| Метрика | A: стандартная работа | B: с оптимизацией | Разница B−A |")
   lines.push("|---|---:|---:|---:|")
   lines.push(`| Задач / сессий | ${A.tasks} / ${A.sessions} | ${B.tasks} / ${B.sessions} | — |`)
-  lines.push(`| Суммарно токенов | ${fmtInt(A.totalTokens)} | ${fmtInt(B.totalTokens)} | ${fmtDelta(A.totalTokens, B.totalTokens, "num")} |`)
+  lines.push(`| Суммарно токенов | ${fmtInt(A.totalTokens)} | ${fmtInt(B.totalTokens)} | ${deltaCell("totalTokens", "num")} |`)
   for (const row of DELTA_ROWS) {
-    lines.push(`| ${row.label} | ${fmtMetric(A[row.key], row.kind)} | ${fmtMetric(B[row.key], row.kind)} | ${fmtDelta(A[row.key], B[row.key], row.kind)} |`)
+    lines.push(`| ${row.label} | ${fmtMetric(A[row.key], row.kind)} | ${fmtMetric(B[row.key], row.kind)} | ${deltaCell(row.key, row.kind)} |`)
   }
-  lines.push(`| Aux-токены (заголовок/компакция), сумма | ${fmtInt(A.auxTokens)} | ${fmtInt(B.auxTokens)} | ${fmtDelta(A.auxTokens, B.auxTokens, "num")} |`)
+  lines.push(`| Aux-токены (заголовок/компакция), сумма | ${fmtInt(A.auxTokens)} | ${fmtInt(B.auxTokens)} | ${deltaCell("auxTokens", "num")} |`)
   lines.push(`| Оценено задач (good / bad) | ${A.rated} (${A.good} / ${A.bad}) | ${B.rated} (${B.good} / ${B.bad}) | — |`)
   lines.push(`| Средняя оценка (1–5) | ${A.avgQuality ? fmtDec(A.avgQuality, 2) : "—"} | ${B.avgQuality ? fmtDec(B.avgQuality, 2) : "—"} | ${A.avgQuality && B.avgQuality ? fmtDelta(A.avgQuality, B.avgQuality, "num") : "—"} |`)
   lines.push("")
@@ -1153,7 +1157,7 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
 
   const markdown = lines.join("\n")
   const delta = {}
-  for (const row of DELTA_ROWS) delta[row.key] = fmtDelta(A[row.key], B[row.key], row.kind)
+  for (const row of DELTA_ROWS) delta[row.key] = comparablePair ? fmtDelta(A[row.key], B[row.key], row.kind) : "—"
   const summary = {
     tool: "opencode-ab-lab",
     version,

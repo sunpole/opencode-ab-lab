@@ -34,6 +34,7 @@ module.exports = plugin.defineWindow((ctx) => {
     loadedOnce: false,
     busy: "",
     actionError: "",
+    actionCard: "",
     noticeKey: "",
     formDirty: false,
     formError: "",
@@ -233,10 +234,13 @@ module.exports = plugin.defineWindow((ctx) => {
     });
   }
 
+  const ACTION_CARD = { save: "settings", pause: "controls", stop: "controls", start: "controls", switch: "controls", rate: "result" };
+
   function runAction(name, sessionId, fn, noticeKey) {
     if (state.busy || disposed) return;
     state.busy = name;
     state.actionError = "";
+    state.actionCard = ACTION_CARD[name] || "";
     state.formError = "";
     state.noticeKey = "";
     state.confirmStop = false;
@@ -472,6 +476,18 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.text(text, Object.assign({ size: 11, color: "text-faint", wrap: true }, extra || {}));
   }
 
+  /** Feedback for the card that triggered the action (keeps notices/errors next to the buttons). */
+  function feedback(card) {
+    const out = [];
+    if (state.actionError && state.actionCard === card) {
+      out.push(ui.text(I18n.T("error.action", { message: state.actionError }), { size: 11, color: "status-danger", wrap: true }));
+    }
+    if (state.noticeKey && state.actionCard === card) {
+      out.push(ui.text(I18n.T(state.noticeKey), { size: 11, color: "status-success", wrap: true }));
+    }
+    return out;
+  }
+
   function metricRow(label, a, b, delta, dcolor) {
     return ui.row({ w: "full", gap: 6, align: "center" }, [
       ui.text(label, { size: 12, color: "text-weak", grow: 1, shrink: true, noWrap: true, truncate: true }),
@@ -513,7 +529,7 @@ module.exports = plugin.defineWindow((ctx) => {
         : { text: I18n.T("now.actualMismatch"), variant: "danger" };
     const actualKids = [
       ui.row({ w: "full", gap: 6, align: "center" }, [
-        ui.text(I18n.T("now.actual"), { size: 11, color: "text-faint", grow: 1, shrink: true, noWrap: true }),
+        ui.text(I18n.T("now.actual"), { size: 11, color: "text-faint", grow: 1, shrink: true, noWrap: true, truncate: true }),
         ui.badge(actualBadge),
       ]),
     ];
@@ -527,7 +543,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // experiment + block progress
     const expId = d.experiment && d.experiment.id ? d.experiment.id : I18n.T("now.experimentNone");
     const expRow = [
-      ui.text(I18n.T("now.experiment") + ": " + expId, { size: 11, color: "text-weak", grow: 1, shrink: true, noWrap: true, mono: !!d.experiment && !!d.experiment.id }),
+      ui.text(I18n.T("now.experiment") + ": " + expId, { size: 11, color: "text-weak", grow: 1, shrink: true, noWrap: true, truncate: true, mono: !!d.experiment && !!d.experiment.id }),
     ];
     if (observe) expRow.push(ui.badge({ text: I18n.T("now.observeBadge"), variant: "subtle" }));
     kids.push(ui.row({ w: "full", gap: 6, align: "center" }, expRow));
@@ -540,14 +556,14 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.progressBar({
           value: Math.min(blk.tokens, blk.blockTokens || 1),
           max: blk.blockTokens || 1,
-          tone: blk.tokensPct >= 100 ? "warning" : "accent",
+          tone: blk.tokensPct >= 100 || blk.tasksPct >= 100 ? "warning" : "accent",
           height: 6,
           w: "full",
         }),
       );
       kids.push(
         ui.row({ w: "full", gap: 6, align: "center" }, [
-          ui.text(I18n.T("block.tokens", { tokens: fmtInt(blk.tokens), max: fmtInt(blk.blockTokens) }), { size: 11, color: "text-weak", grow: 1, shrink: true, noWrap: true }),
+          ui.text(I18n.T("block.tokens", { tokens: fmtInt(blk.tokens), max: fmtInt(blk.blockTokens) }), { size: 11, color: "text-weak", grow: 1, shrink: true, noWrap: true, truncate: true }),
           ui.text(
             blk.blockTasks > 0
               ? I18n.T("block.tasks", { tasks: fmtInt(blk.tasks), max: fmtInt(blk.blockTasks) })
@@ -638,8 +654,7 @@ module.exports = plugin.defineWindow((ctx) => {
     );
 
     if (state.formError) kids.push(ui.text(state.formError, { size: 11, color: "status-danger", wrap: true }));
-    if (state.actionError) kids.push(ui.text(I18n.T("error.action", { message: state.actionError }), { size: 11, color: "status-danger", wrap: true }));
-    if (state.noticeKey) kids.push(ui.text(I18n.T(state.noticeKey), { size: 11, color: "status-success", wrap: true }));
+    kids.push(...feedback("settings"));
 
     kids.push(
       ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
@@ -723,6 +738,7 @@ module.exports = plugin.defineWindow((ctx) => {
       );
     }
     kids.push(ui.row({ w: "full", gap: 6, align: "center", wrap: true }, buttons));
+    kids.push(...feedback("controls"));
 
     if (d.enabled && state.confirmStop) {
       kids.push(
@@ -796,7 +812,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const kids = [];
 
     if (observe) {
-      kids.push(ui.col({ w: "full", gap: 4, pad: 8, radius: 6, fill: "surface-1" }, [ui.text(I18n.T("res.observeOnly"), { size: 11, color: "text-weak", wrap: true })]));
+      kids.push(ui.col({ w: "full", gap: 4, pad: 8, radius: 6, fill: "status-info-bg" }, [ui.text(I18n.T("res.observeOnly"), { size: 11, color: "text-weak", wrap: true })]));
     }
 
     // readiness
@@ -819,7 +835,7 @@ module.exports = plugin.defineWindow((ctx) => {
     kids.push(
       ui.col({ w: "full", gap: 4 }, [
         ui.row({ w: "full", gap: 6, align: "center" }, [
-          ui.text(I18n.T("res.metric"), { size: 11, color: "text-faint", grow: 1, shrink: true, noWrap: true }),
+          ui.text(I18n.T("res.metric"), { size: 11, color: "text-faint", grow: 1, shrink: true, noWrap: true, truncate: true }),
           ui.text(I18n.T("res.colA"), { size: 11, color: "text-faint", w: 64, textAlign: "end", noWrap: true }),
           ui.text(I18n.T("res.colB"), { size: 11, color: "text-faint", w: 64, textAlign: "end", noWrap: true }),
           ui.text(I18n.T("res.colDelta"), { size: 11, color: "text-faint", w: 62, textAlign: "end", noWrap: true }),
@@ -837,6 +853,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // quality note + rating buttons
     const rated = (Number(A.rated) || 0) + (Number(B.rated) || 0);
     kids.push(ui.text(rated > 0 ? I18n.T("res.qualityRated") + " " + (quality.note || "") : I18n.T("res.qualityNone"), { size: 11, color: "text-weak", wrap: true }));
+    kids.push(...feedback("result"));
     const hasTasks = (Number(s.tasksTotalInExperiment) || 0) > 0;
     kids.push(
       ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
@@ -1029,7 +1046,7 @@ module.exports = plugin.defineWindow((ctx) => {
           onPress: view.Handler(() => refresh(sessionId, true)),
         }),
       ];
-      rootKids.push(ui.row({ w: "full", gap: 6, align: "center" }, hdr));
+      rootKids.push(ui.row({ w: "full", gap: 6, align: "center" }, hdr.filter(Boolean)));
       rootKids.push(labelText(I18n.T("panel.subtitle")));
 
       // error banner
@@ -1051,7 +1068,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
       if (!d || !d.block || !d.config) {
         if (!state.error) rootKids.push(ui.text(I18n.T("status.loading"), { size: 12, color: "text-weak" }));
-        rootKids.push(ui.text("AB Lab 0.2.x · contract 1.22 · RPC " + RPC_ID, { size: 10, color: "text-faint", wrap: true }));
+        rootKids.push(ui.text("AB Lab · contract 1.22 · RPC " + RPC_ID, { size: 10, color: "text-faint", wrap: true }));
         return ui.col({ w: "full", gap: 10, pad: 12, fill: "bg-base", scrollY: true }, rootKids);
       }
 
