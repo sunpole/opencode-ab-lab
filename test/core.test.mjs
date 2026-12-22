@@ -852,7 +852,7 @@ test("GUI-манифест и локали: версия, capability server-rpc,
 })
 
 test("защита: в исходниках плагина нет сети, запуска процессов и eval; зависимости и файлы пакета корректны", () => {
-  const files = ["src/index.ts", "src/core.mjs", "src/rpc-contract.mjs", "src/rpc.ts", "gui/init.js", "scripts/sync-version.mjs"]
+  const files = ["src/index.ts", "src/core.mjs", "src/fs-store.mjs", "src/rpc-contract.mjs", "src/rpc.ts", "gui/init.js", "scripts/sync-version.mjs"]
   const bad = [
     /fetch\s*\(/,
     /XMLHttpRequest/,

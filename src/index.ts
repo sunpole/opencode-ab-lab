@@ -45,6 +45,7 @@ import {
   AI_ANALYSIS_PROMPT,
 } from "./core.mjs"
 import { RPC_DEFINITION } from "./rpc-contract.mjs"
+import { readText, writeAtomic, writeFileWithBackup, readJsonFileWithBackup } from "./fs-store.mjs"
 
 const PREFIX = "[ab-lab]"
 const AbLabRpc = Rpc.define(RPC_DEFINITION)
@@ -55,44 +56,6 @@ function stateRoot(options) {
   if (process.platform === "win32" && process.env.LOCALAPPDATA) return path.join(process.env.LOCALAPPDATA, "opencode", "opencode-ab-lab")
   const base = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state")
   return path.join(base, "opencode", "opencode-ab-lab")
-}
-
-async function readText(file) {
-  try {
-    return await fs.readFile(file, "utf8")
-  } catch (e) {
-    if (e && e.code === "ENOENT") return null
-    throw e
-  }
-}
-
-async function writeAtomic(file, text) {
-  const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
-  await fs.writeFile(tmp, text, "utf8")
-  try {
-    await fs.rename(tmp, file)
-  } catch (e) {
-    try {
-      await fs.writeFile(file, text, "utf8")
-    } finally {
-      await fs.unlink(tmp).catch(() => {})
-    }
-  }
-}
-
-/** Атомарная запись с резервной копией предыдущей версии (.bak) и проверкой чтением после записи. */
-async function writeFileWithBackup(file, text) {
-  await fs.mkdir(path.dirname(file), { recursive: true })
-  let prev = null
-  try {
-    prev = await readText(file)
-  } catch {
-    prev = null
-  }
-  if (prev != null && prev !== text) await writeAtomic(`${file}.bak`, prev).catch(() => {})
-  await writeAtomic(file, text)
-  const check = await readText(file)
-  if (check !== text) throw new Error(`проверка записи не прошла: ${file}`)
 }
 
 function fmtInt(n) {
@@ -139,8 +102,13 @@ export default Plugin.define({
     const now0 = Date.now()
     let state = initialState(config, now0)
     try {
-      const rawState = await readText(files.state)
-      if (rawState) state = normalizeState(JSON.parse(rawState), config, now0)
+      const loaded = await readJsonFileWithBackup(files.state)
+      if (loaded.value != null) {
+        state = normalizeState(loaded.value, config, now0)
+        if (loaded.source === "bak") console.error(PREFIX, "state restored from backup (.bak):", files.state + ".bak")
+      } else if (loaded.error) {
+        console.error(PREFIX, "state read error:", errMsg(loaded.error))
+      }
     } catch (e) {
       console.error(PREFIX, "state read error:", errMsg(e))
     }
@@ -259,7 +227,7 @@ export default Plugin.define({
 
     async function saveState(at = Date.now()) {
       state.updatedAt = at
-      await writeAtomic(files.state, JSON.stringify(state, null, 2))
+      await writeFileWithBackup(files.state, JSON.stringify(state, null, 2))
     }
 
     function rawAppend(ev) {

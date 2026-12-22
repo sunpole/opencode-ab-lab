@@ -53,6 +53,8 @@ module.exports = plugin.defineWindow((ctx) => {
   let windowShown = true;
   let serverUp = true;
   let formRev = 0;
+  let routeEpoch = 0;
+  let actionSeq = 0;
 
   function onEditorChanged() {
     if (syncingForm || disposed) return;
@@ -239,6 +241,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function runAction(name, sessionId, fn, noticeKey) {
     if (state.busy || disposed) return;
+    const actionId = ++actionSeq;
+    const epoch = routeEpoch;
     state.busy = name;
     state.actionError = "";
     state.actionCard = ACTION_CARD[name] || "";
@@ -249,7 +253,9 @@ module.exports = plugin.defineWindow((ctx) => {
     task.spawn(async () => {
       try {
         const res = await fn();
-        if (disposed) return;
+        // Пока действие выполнялось, пользователь мог переключить проект:
+        // ответ старого проекта не должен затирать данные и статус нового.
+        if (disposed || actionId !== actionSeq || epoch !== routeEpoch) return;
         if (res && res.ok && res.config) {
           state.formDirty = false;
           applyStatus(res);
@@ -259,7 +265,7 @@ module.exports = plugin.defineWindow((ctx) => {
         triggerChange();
         refresh(sessionId, true);
       } catch (e) {
-        if (disposed) return;
+        if (disposed || actionId !== actionSeq || epoch !== routeEpoch) return;
         state.busy = "";
         state.actionError = String((e && e.message) || e);
         triggerChange();
@@ -1208,8 +1214,17 @@ module.exports = plugin.defineWindow((ctx) => {
 
   try {
     Sessions.RoutedChanged.Connect(() => {
+      routeEpoch++;
+      actionSeq++;
       state.report = null;
       state.formDirty = false;
+      state.formError = "";
+      state.actionError = "";
+      state.actionCard = "";
+      state.noticeKey = "";
+      state.busy = "";
+      state.confirmStop = false;
+      state.copied = false;
       refresh(null, true);
       triggerChange();
     });
