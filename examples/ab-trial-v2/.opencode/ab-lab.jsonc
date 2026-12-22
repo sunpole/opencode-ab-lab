@@ -1,0 +1,13 @@
+{
+  // Настройки лабораторного smoke-теста AB Lab (одна задача на плечо).
+  // Скопируйте examples/ab-trial-v2 целиком во временную папку и откройте её в OpenCode.
+  "enabled": true,
+  "testedPlugins": ["opencode-dcp@2.0.6"],
+  "blockTokens": 150000,
+  // Для быстрого теста механики: одна завершённая задача на плечо.
+  "blockTasks": 1,
+  "startArm": "A",
+  "manageProjectConfig": true,
+  "promptPreviewChars": 0,
+  "paused": false
+}
