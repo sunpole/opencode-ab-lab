@@ -2,7 +2,7 @@
 
 **An unofficial server + GUI plugin for OpenCode V2 / OpenCode Desktop** (`opencode-ab-lab`) — automatically compares work without optimization plugins (arm A) and with them (arm B) during normal use, stores local logs, and writes an AI-readable report. The server part runs in the OpenCode server that serves OpenCode Desktop (the OpenCode CLI connected to that server loads it as well); the GUI part adds an indicator and a side panel to OpenCode Desktop. OpenCode and OpenCode Desktop are developed by the OpenCode team ([opencode.ai](https://opencode.ai)); this plugin is not affiliated with or endorsed by the OpenCode team.
 
-**Status:** public repository, version 0.2.0, MIT License. Published on npm as [`opencode-ab-lab@0.2.0`](https://www.npmjs.com/package/opencode-ab-lab). Automated tests: 30/30 pass (`npm test`). Version 0.2.0 adds the OpenCode Desktop GUI panel (contract `1.22`) and hardens the measurement core (experiments, exclusion of unreliable tasks, task-count threshold, quality rating). A full arm switch A↔B with a real optimization plugin and the interactive checks in Desktop/TUI are still to be validated manually (see Known validation limits).
+**Status:** public repository, version 0.2.1, MIT License. Published on npm as [`opencode-ab-lab@0.2.1`](https://www.npmjs.com/package/opencode-ab-lab). Automated tests: 30/30 pass (`npm test`). Version 0.2.0 adds the OpenCode Desktop GUI panel (contract `1.22`) and hardens the measurement core (experiments, exclusion of unreliable tasks, task-count threshold, quality rating). A full arm switch A↔B with a real optimization plugin and the interactive checks in Desktop/TUI are still to be validated manually (see Known validation limits).
 
 ## Quick start
 
@@ -11,11 +11,11 @@
 Requires OpenCode Desktop 2.6.6+ for the GUI panel (GUI plugin contract `1.22`) and OpenCode 2.6.6+ with the server plugin API 2.5+ for the server part:
 
 ```sh
-opencode plugin add opencode-ab-lab@0.2.0     # from npm
+opencode plugin add opencode-ab-lab@0.2.1     # from npm
 opencode plugin add github:sunpole/opencode-ab-lab   # or directly from GitHub
 ```
 
-To pin a GitHub release: `opencode plugin add github:sunpole/opencode-ab-lab#v0.2.0`.
+To pin a GitHub release: `opencode plugin add github:sunpole/opencode-ab-lab#v0.2.1`.
 
 Check that the plugin is active: `opencode plugin list` should show `u-ab-lab`. OpenCode reloads plugins automatically; use `/reload` or `opencode service restart` if needed. On first launch OpenCode Desktop asks to approve the GUI part — it requests only the `server-rpc` capability (no network). The indicator `AB Lab · A · 30%` appears in the session header; click it or run the `AB Lab` command to open the side panel.
 
@@ -182,7 +182,7 @@ Versioning: `package.json` is the single source of truth. After adding a `CHANGE
 
 **Неофициальный серверный + GUI-плагин для OpenCode V2 / OpenCode Desktop** (`opencode-ab-lab`) — во время обычной работы автоматически сравнивает режим без плагинов оптимизации (плечо A) и с ними (плечо B), пишет локальные логи и отчёт для ИИ-анализа. Серверная часть работает в сервере OpenCode, который обслуживает OpenCode Desktop (CLI OpenCode, подключённый к этому серверу, тоже его загружает); GUI-часть добавляет индикатор и боковую панель в OpenCode Desktop. OpenCode и OpenCode Desktop развивает команда OpenCode ([opencode.ai](https://opencode.ai)); это неофициальный общественный плагин, не связанный с командой OpenCode и не одобренный ею.
 
-**Состояние:** публичный репозиторий, версия 0.2.0, лицензия MIT. Пакет опубликован в npm: [`opencode-ab-lab@0.2.0`](https://www.npmjs.com/package/opencode-ab-lab). Автотесты: 30/30 проходят (`npm test`). Версия 0.2.0 добавляет GUI-панель OpenCode Desktop (contract `1.22`) и усиливает измерительное ядро (эксперименты, исключение недостоверных задач, порог по задачам, оценка качества). Полное переключение A↔B с настоящим плагином оптимизации и интерактивные проверки в Desktop/TUI ещё предстоит проверить вручную (см. «Известные ограничения проверки»).
+**Состояние:** публичный репозиторий, версия 0.2.1, лицензия MIT. Пакет опубликован в npm: [`opencode-ab-lab@0.2.1`](https://www.npmjs.com/package/opencode-ab-lab). Автотесты: 30/30 проходят (`npm test`). Версия 0.2.0 добавляет GUI-панель OpenCode Desktop (contract `1.22`) и усиливает измерительное ядро (эксперименты, исключение недостоверных задач, порог по задачам, оценка качества). Полное переключение A↔B с настоящим плагином оптимизации и интерактивные проверки в Desktop/TUI ещё предстоит проверить вручную (см. «Известные ограничения проверки»).
 
 ## Быстрая установка
 
@@ -191,11 +191,11 @@ Versioning: `package.json` is the single source of truth. After adding a `CHANGE
 Нужен OpenCode Desktop 2.6.6+ для GUI-панели (GUI-контракт `1.22`) и OpenCode 2.6.6+ с серверным plugin API 2.5+ для серверной части:
 
 ```sh
-opencode plugin add opencode-ab-lab@0.2.0     # из npm
+opencode plugin add opencode-ab-lab@0.2.1     # из npm
 opencode plugin add github:sunpole/opencode-ab-lab   # или напрямую с GitHub
 ```
 
-Закрепить версию: `opencode plugin add github:sunpole/opencode-ab-lab#v0.2.0`.
+Закрепить версию: `opencode plugin add github:sunpole/opencode-ab-lab#v0.2.1`.
 
 Проверьте, что плагин активен: `opencode plugin list` должен показать `u-ab-lab`. OpenCode перезагружает плагины автоматически; при необходимости используйте `/reload` или `opencode service restart`. При первом запуске OpenCode Desktop попросит подтвердить GUI-часть — она запрашивает только capability `server-rpc` (без сети). Индикатор `AB Lab · A · 30%` появится в заголовке сессии; клик по нему или команда `AB Lab` открывает боковую панель.
 

@@ -52,6 +52,20 @@ module.exports = plugin.defineWindow((ctx) => {
   let serverUp = true;
   let formRev = 0;
 
+  function onEditorChanged() {
+    if (syncingForm || disposed) return;
+    formRev++;
+    if (!state.formDirty) state.formDirty = true;
+    triggerChange();
+  }
+  for (const ed of [pluginEditor, tokensEditor, tasksEditor]) {
+    try {
+      ed.Changed.Connect(() => onEditorChanged());
+    } catch {
+      /* optional */
+    }
+  }
+
   // ---------- small helpers ----------
 
   function triggerChange() {
@@ -161,7 +175,12 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!msg) msg = "HTTP " + (res && res.status ? res.status : 0);
       throw new Error(msg);
     }
-    return res.json || {};
+    // POST /api/rpc/<rpcId>/<method> отвечает объектом { output: <результат метода> }.
+    const json = res.json;
+    if (json && typeof json === "object" && Object.prototype.hasOwnProperty.call(json, "output")) {
+      return json.output && typeof json.output === "object" ? json.output : {};
+    }
+    return json && typeof json === "object" ? json : {};
   }
 
   function applyStatus(status) {
@@ -358,7 +377,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function chipInfo() {
     const d = state.data;
-    if (!d) {
+    if (!d || !d.block || !d.config) {
       if (state.error) return { dot: "text-faint", text: "AB Lab", sub: "—", tip: state.error };
       return { dot: "text-faint", text: "AB Lab", sub: "…", tip: I18n.T("chip.loading") };
     }
@@ -398,7 +417,7 @@ module.exports = plugin.defineWindow((ctx) => {
       d ? (d.enabled ? "1" : "0") + (d.paused ? "1" : "0") : "-",
       d ? (d.experiment && d.experiment.id) || "-" : "-",
       d ? (d.experiment && d.experiment.observeOnly ? "o" : "c") : "-",
-      d ? d.block.tokens + ":" + d.block.tasks + ":" + d.switches : "-",
+      d && d.block ? d.block.tokens + ":" + d.block.tasks + ":" + d.switches : "-",
       d && d.actual ? (d.actual.matched ? "m" : "x") + (d.actual.known ? "k" : "u") : "-",
       state.error ? "e" : "n",
     ].join("|");
@@ -952,7 +971,7 @@ module.exports = plugin.defineWindow((ctx) => {
       d ? (d.enabled ? "1" : "0") + (d.paused ? "1" : "0") : "-",
       d ? (d.experiment && d.experiment.id) || "-" : "-",
       d ? (d.experiment && d.experiment.observeOnly ? "o" : "c") : "-",
-      d ? d.block.tokens + ":" + d.block.tasks + ":" + d.block.tokensPct + ":" + d.block.tasksPct + ":" + d.switches + ":" + (d.lastEventAt || 0) : "-",
+      d && d.block ? d.block.tokens + ":" + d.block.tasks + ":" + d.block.tokensPct + ":" + d.block.tasksPct + ":" + d.switches + ":" + (d.lastEventAt || 0) : "-",
       d && d.actual ? (d.actual.matched ? "m" : "x") + (d.actual.known ? "k" : "u") + ":" + (d.actual.missing || []).join(",") : "-",
       d && d.toggle ? d.toggle.status : "-",
       state.loading ? "1" : "0",
@@ -1030,9 +1049,9 @@ module.exports = plugin.defineWindow((ctx) => {
         rootKids.push(ui.col({ w: "full", gap: 6, p: 10, radius: 8, fill: d ? "status-warning-bg" : "status-danger-bg" }, errKids));
       }
 
-      if (!d) {
+      if (!d || !d.block || !d.config) {
         if (!state.error) rootKids.push(ui.text(I18n.T("status.loading"), { size: 12, color: "text-weak" }));
-        rootKids.push(ui.text("v0.2.0 · contract 1.22 · RPC " + RPC_ID, { size: 10, color: "text-faint", wrap: true }));
+        rootKids.push(ui.text("AB Lab 0.2.x · contract 1.22 · RPC " + RPC_ID, { size: 10, color: "text-faint", wrap: true }));
         return ui.col({ w: "full", gap: 10, p: 12, fill: "bg-base", scrollY: true }, rootKids);
       }
 
