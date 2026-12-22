@@ -58,7 +58,7 @@ The GUI part (`gui/`) talks to the server part only through RPC (`id: u-ab-lab`,
 - **Header indicator:** `AB Lab · A · 30%` — current arm and block progress; a red `!` means the actually loaded plugins do not match the arm. Click to open the panel.
 - **Side panel «AB Lab»:**
   - **Now:** next arm (A — standard work without tested plugins; B — standard work + tested plugins), actual plugin state (matches / does NOT match / could not check), experiment id, block progress by tokens **and** tasks, switch count, last event time, collection status.
-  - **Experiment settings:** the list of tested plugins for arm B (one npm spec per line or comma-separated, e.g. `@tarquinen/opencode-dcp@3.2.2` and `opencode-dcp@2.0.6`), `blockTokens`, `blockTasks`, start arm; saving writes `.opencode/ab-lab.jsonc` through RPC (atomic write with a `.bak` backup). Changing the list or a plugin version starts a new experiment.
+  - **Experiment settings:** the list of tested plugins for arm B (one npm spec per line or comma-separated, e.g. `opencode-dcp@2.0.6`; the plugin must be an OpenCode V2 plugin built on `@opencode/plugin` — V1 plugins that depend on `@opencode-ai/plugin` are not loaded by OpenCode V2), `blockTokens`, `blockTasks`, start arm; saving writes `.opencode/ab-lab.jsonc` through RPC (atomic write with a `.bak` backup). Changing the list or a plugin version starts a new experiment.
   - **Controls:** pause/resume measurements (`paused`), stop the experiment with confirmation (restores the managed project config to standard work, arm A), rebuild the report, start collecting after a stop. Forced A↔B switching lives in the **Diagnostics** section only.
   - **Result:** table A vs B (tasks, tokens/task, fresh tokens/task, cache read/task, time/task, errors/task, rated good/bad), data readiness level, per-model breakdown, excluded tasks, warnings, buttons to rate the latest completed task (good/bad), copy the full report with the AI prompt, and the full `report.md`.
 - **No automatic “helps/hurts” verdict:** the panel shows numbers, warnings and the data readiness tier; the conclusion is left to you or an AI analysis of the report.
@@ -93,7 +93,7 @@ Create `<project>/.opencode/ab-lab.jsonc` (see `examples/ab-lab.example.jsonc`):
 ```jsonc
 {
   // Tested optimization plugins for arm B (with version). Do NOT install them globally.
-  "testedPlugins": ["@tarquinen/opencode-dcp@3.2.2", "opencode-dcp@2.0.6"],
+  "testedPlugins": ["opencode-dcp@2.0.6"],
   "blockTokens": 150000,
   "blockTasks": 5,
   "startArm": "A"
@@ -238,7 +238,7 @@ GUI-часть (`gui/`) общается с серверной частью то
 - **Индикатор в заголовке сессии:** `AB Lab · A · 30%` — текущее плечо и прогресс блока; красный `!` означает, что фактически загруженные плагины не совпадают с плечом. Клик открывает панель.
 - **Боковая панель «AB Lab»:**
   - **Сейчас:** следующее плечо (A — стандартная работа без проверяемых плагинов; B — стандартная работа + проверяемые плагины), фактическое состояние плагинов (совпадает / НЕ совпадает / не удалось проверить), номер эксперимента, прогресс блока по токенам **и** задачам, число переключений, время последнего события, статус сбора.
-  - **Настройки эксперимента:** список проверяемых плагинов для плеча B (по одной npm-спецификации в строке или через запятую, например `@tarquinen/opencode-dcp@3.2.2` и `opencode-dcp@2.0.6`), `blockTokens`, `blockTasks`, стартовое плечо; сохранение записывает `.opencode/ab-lab.jsonc` через RPC (атомарно, с резервной копией `.bak`). Изменение списка или версии плагина начинает новый эксперимент.
+  - **Настройки эксперимента:** список проверяемых плагинов для плеча B (по одной npm-спецификации в строке или через запятую, например `opencode-dcp@2.0.6`; плагин должен быть плагином OpenCode V2 на `@opencode/plugin` — плагины V1, зависящие от `@opencode-ai/plugin`, OpenCode V2 не загружает), `blockTokens`, `blockTasks`, стартовое плечо; сохранение записывает `.opencode/ab-lab.jsonc` через RPC (атомарно, с резервной копией `.bak`). Изменение списка или версии плагина начинает новый эксперимент.
   - **Управление:** пауза/продолжить измерения (`paused`), остановка эксперимента с подтверждением (возвращает управляемый проектный конфиг в стандартную работу, плечо A), пересборка отчёта, запуск сбора после остановки. Принудительное переключение A↔B — только в разделе **«Диагностика»**.
   - **Результат:** таблица A vs B (задачи, токенов/задачу, свежих токенов/задачу, кэш-чтение/задачу, время/задачу, ошибок/задачу, оценено good/bad), уровень готовности данных, разбивка по моделям, исключённые задачи, предупреждения, кнопки оценки последней завершённой задачи (хорошо/плохо), копирование полного отчёта с промтом для ИИ и просмотр `report.md`.
 - **Автоматического вердикта «помогает/мешает» нет:** панель показывает цифры, предупреждения и уровень готовности данных; вывод остаётся за тобой или ИИ-анализом отчёта.
@@ -273,7 +273,7 @@ GUI-часть (`gui/`) общается с серверной частью то
 ```jsonc
 {
   // Проверяемые плагины оптимизации для плеча B (с версией). Глобально их ставить НЕ нужно.
-  "testedPlugins": ["@tarquinen/opencode-dcp@3.2.2", "opencode-dcp@2.0.6"],
+  "testedPlugins": ["opencode-dcp@2.0.6"],
   "blockTokens": 150000,
   "blockTasks": 5,
   "startArm": "A"

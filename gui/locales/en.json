@@ -44,8 +44,8 @@
   "block.pausedNote": "Measurements are paused: new events are not recorded, the arm and project config stay as they are.",
 
   "field.plugins": "Tested plugins (arm B)",
-  "field.pluginsHint": "One npm spec per line or comma-separated, e.g. @tarquinen/opencode-dcp@3.2.2 or opencode-dcp@2.0.6. Arm A = standard work without these plugins; arm B = standard work + these plugins.",
-  "field.pluginsPlaceholder": "@tarquinen/opencode-dcp@3.2.2\nopencode-dcp@2.0.6",
+  "field.pluginsHint": "One npm spec per line or comma-separated, e.g. opencode-dcp@2.0.6 (OpenCode V2 plugin on @opencode/plugin). Arm A = standard work without these plugins; arm B = standard work + these plugins.",
+  "field.pluginsPlaceholder": "opencode-dcp@2.0.6",
   "field.pluginsNote": "Changing the list or a plugin version starts a new experiment: old results stay in history and are not mixed with the new comparison.",
   "field.blockTokens": "Token block size",
   "field.blockTasks": "Task block size",

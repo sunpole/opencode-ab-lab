@@ -28,7 +28,7 @@ Release tags must be `v<version>` and match `package.json` (`version`).
 ## Open checks (still relevant for validation claims)
 
 - [ ] GUI panel in OpenCode Desktop 2.6.6: approve the GUI part (capability `server-rpc`), open the panel from the header indicator, add tested plugins for arm B and save, pause/resume, rate the latest task, copy the report, check the offline/error state.
-- [ ] Real A/B validation: a 10-minute trial per arm with real optimization plugins (for example `@tarquinen/opencode-dcp@3.2.2` and/or `opencode-dcp@2.0.6`), ≥ 3 tasks per arm, confirm that the tested plugin is actually active in arm B and absent in arm A and that switching A↔B works at a new root session; attach an anonymized `report.md`.
+- [ ] Real A/B validation: a 10-minute trial per arm with a real OpenCode V2 optimization plugin (for example `opencode-dcp@2.0.6`; V1 plugins such as `@tarquinen/opencode-dcp@3.2.2` depend on `@opencode-ai/plugin` and are not loaded by OpenCode V2), ≥ 3 tasks per arm, confirm that the tested plugin is actually active in arm B and absent in arm A and that switching A↔B works at a new root session; attach an anonymized `report.md`.
 - [ ] Exercise `/ab-status`, `/ab-report`, `/ab-rate`, `/ab-pause`, `/ab-stop` interactively in the OpenCode TUI.
 - [ ] Confirm compatibility with the then-current OpenCode Desktop release and server plugin API / GUI contract on each release.
 
