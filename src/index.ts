@@ -1,13 +1,16 @@
-// opencode-ab-lab — серверный плагин OpenCode V2 (id: u-ab-lab).
-// Наблюдает за сессиями, переключает плечи A/B по блоку токенов (через управляемый
-// проектный .opencode/opencode.jsonc) и пишет локальные логи + report.md для ИИ-анализа.
+// opencode-ab-lab — серверный плагин OpenCode V2 (id: u-ab-lab) + RPC для GUI OpenCode Desktop.
+// Наблюдает за сессиями, переключает плечи A/B по блоку токенов ИЛИ задач (через управляемый
+// проектный .opencode/opencode.jsonc), пишет локальные логи + report.md и отдаёт статус/управление по RPC.
 // Сеть не используется. Зависимости: только встроенные модули Node и @opencode/plugin.
 import { Plugin } from "@opencode/plugin"
+import { Rpc } from "@opencode/plugin/rpc"
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
 import * as os from "node:os"
 import {
   VERSION,
+  DATA_VERSION,
+  RPC_VERSION,
   DEFAULT_CONFIG,
   normalizeConfig,
   parseJsonc,
@@ -15,25 +18,35 @@ import {
   initialState,
   normalizeState,
   addBlockTokens,
+  addBlockTasks,
   needsRotation,
   rotateArm,
+  otherArm,
   expectedManagedConfig,
   classifyProjectConfig,
   activeTestedPlugins,
+  computeActualState,
+  packageName,
   tokenFields,
   sumTokens,
   modelLabel,
   makePromptPreview,
   contentChars,
+  normalizeRating,
   createRuntime,
   applyEvent,
   rebuildRuntime,
   finalizedTasks,
   allSessionRows,
+  latestFinalizedTask,
   buildReport,
+  experimentIdFor,
+  AI_ANALYSIS_PROMPT,
 } from "./core.mjs"
+import { RPC_DEFINITION } from "./rpc-contract.mjs"
 
 const PREFIX = "[ab-lab]"
+const AbLabRpc = Rpc.define(RPC_DEFINITION)
 
 function stateRoot(options) {
   if (options && typeof options.stateDir === "string" && options.stateDir) return options.stateDir
@@ -66,6 +79,21 @@ async function writeAtomic(file, text) {
   }
 }
 
+/** Атомарная запись с резервной копией предыдущей версии (.bak) и проверкой чтением после записи. */
+async function writeFileWithBackup(file, text) {
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  let prev = null
+  try {
+    prev = await readText(file)
+  } catch {
+    prev = null
+  }
+  if (prev != null && prev !== text) await writeAtomic(`${file}.bak`, prev).catch(() => {})
+  await writeAtomic(file, text)
+  const check = await readText(file)
+  if (check !== text) throw new Error(`проверка записи не прошла: ${file}`)
+}
+
 function fmtInt(n) {
   return String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0")
 }
@@ -73,6 +101,10 @@ function fmtInt(n) {
 function num(v) {
   const n = Number(v)
   return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+function errMsg(e) {
+  return String((e && e.message) || e)
 }
 
 export default Plugin.define({
@@ -87,12 +119,8 @@ export default Plugin.define({
       const raw = await readText(cfgFile)
       if (raw != null) config = normalizeConfig(parseJsonc(raw))
     } catch (e) {
-      configError = String((e && e.message) || e)
+      configError = errMsg(e)
       console.error(PREFIX, "config error:", configError)
-    }
-    if (!config.enabled) {
-      console.log(PREFIX, "disabled by .opencode/ab-lab.jsonc")
-      return () => {}
     }
 
     const dir = path.join(stateRoot(ctx.options), "projects", projectKey(projectDir))
@@ -113,7 +141,7 @@ export default Plugin.define({
       const rawState = await readText(files.state)
       if (rawState) state = normalizeState(JSON.parse(rawState), config, now0)
     } catch (e) {
-      console.error(PREFIX, "state read error:", (e && e.message) || e)
+      console.error(PREFIX, "state read error:", errMsg(e))
     }
 
     let events = []
@@ -132,32 +160,65 @@ export default Plugin.define({
           })
       }
     } catch (e) {
-      console.error(PREFIX, "events read error:", (e && e.message) || e)
+      console.error(PREFIX, "events read error:", errMsg(e))
     }
 
     let runtime = rebuildRuntime(events)
-    const sessionMeta = new Map() // sessionID -> { rootID, isRoot, arm }
+    let stopped = !config.enabled
+    let lastEventAt = 0
+    // sessionID -> { rootID, isRoot, arm, experimentId, parallel, final }
+    const sessionMeta = new Map()
     const observedSessions = new Set()
     for (const ev of events) {
       if (!ev || typeof ev !== "object") continue
+      if (typeof ev.t === "number") lastEventAt = Math.max(lastEventAt, ev.t)
       if (ev.type === "session.created" && typeof ev.sessionID === "string") {
-        sessionMeta.set(ev.sessionID, { rootID: ev.sessionID, isRoot: true, arm: ev.arm === "B" ? "B" : "A" })
+        const s = runtime.sessions[ev.sessionID]
+        sessionMeta.set(ev.sessionID, {
+          rootID: ev.sessionID,
+          isRoot: true,
+          arm: s?.arm ?? (ev.arm === "B" ? "B" : "A"),
+          experimentId: s?.experimentId ?? (ev.experimentId !== undefined ? ev.experimentId : null),
+          parallel: !!s?.parallel,
+          final: !!s?.final,
+        })
       } else if (ev.type === "session.link" && typeof ev.sessionID === "string" && typeof ev.rootID === "string") {
-        sessionMeta.set(ev.sessionID, { rootID: ev.rootID, isRoot: false, arm: runtime.sessions[ev.rootID]?.arm ?? (ev.arm === "B" ? "B" : "A") })
+        const root = runtime.sessions[ev.rootID]
+        sessionMeta.set(ev.sessionID, {
+          rootID: ev.rootID,
+          isRoot: false,
+          arm: root?.arm ?? (ev.arm === "B" ? "B" : "A"),
+          experimentId: root?.experimentId ?? null,
+          parallel: false,
+          final: false,
+        })
       } else if (ev.type === "session.observe" && typeof ev.sessionID === "string") {
         observedSessions.add(ev.sessionID)
       }
     }
 
     let toggle = { status: "no-tested-plugins" }
+    let queue = Promise.resolve()
+    const controller = new AbortController()
+    let eventLoopStarted = false
+    let rpcRegistration = null
+    let commandRegistration = null
+    const pendingSteps = new Map()
+    const pendingTools = new Map()
+
+    /** Все изменения состояния/конфига/отчётов выполняются последовательно (защита от гонок). */
+    function enqueue(fn) {
+      const run = queue.then(fn, fn)
+      queue = run.then(
+        () => {},
+        () => {},
+      )
+      return run
+    }
 
     async function syncConfig(arm) {
       if (!config.manageProjectConfig) {
         toggle = { status: "disabled" }
-        return toggle
-      }
-      if (!config.testedPlugins.length) {
-        toggle = { status: "no-tested-plugins" }
         return toggle
       }
       const ocDir = path.join(projectDir, ".opencode")
@@ -166,7 +227,7 @@ export default Plugin.define({
       try {
         cur = await readText(file)
       } catch (e) {
-        toggle = { status: "error", file, message: String((e && e.message) || e) }
+        toggle = { status: "error", file, message: errMsg(e) }
         return toggle
       }
       const kind = classifyProjectConfig(cur)
@@ -174,23 +235,29 @@ export default Plugin.define({
         toggle = { status: "foreign", file }
         return toggle
       }
+      const noTested = !config.testedPlugins.length
       const want = expectedManagedConfig(arm, config)
       if (cur === want) {
-        toggle = { status: "unchanged", file, arm }
+        toggle = { status: noTested ? "no-tested-plugins" : "unchanged", file, arm }
+        return toggle
+      }
+      // Плечо A при отсутствии файла — это и есть стандартная конфигурация: создавать файл не нужно.
+      if (cur === null && arm === "A") {
+        toggle = { status: noTested ? "no-tested-plugins" : "unchanged", file, arm }
         return toggle
       }
       try {
         await fs.mkdir(ocDir, { recursive: true })
-        await writeAtomic(file, want)
+        await writeFileWithBackup(file, want)
         toggle = { status: "written", file, arm }
       } catch (e) {
-        toggle = { status: "error", file, message: String((e && e.message) || e) }
+        toggle = { status: "error", file, message: errMsg(e) }
       }
       return toggle
     }
 
-    async function saveState() {
-      state.updatedAt = Date.now()
+    async function saveState(at = Date.now()) {
+      state.updatedAt = at
       await writeAtomic(files.state, JSON.stringify(state, null, 2))
     }
 
@@ -200,6 +267,7 @@ export default Plugin.define({
     }
 
     async function appendEvent(ev) {
+      lastEventAt = Math.max(lastEventAt, Number(ev && ev.t) || 0)
       await rawAppend(ev)
       applyEvent(runtime, ev)
     }
@@ -216,53 +284,58 @@ export default Plugin.define({
       return report
     }
 
-    function counts() {
-      const tasks = finalizedTasks(runtime)
-      const n = { A: 0, B: 0 }
-      for (const t of tasks) n[t.arm === "B" ? "B" : "A"] += 1
-      return n
+    async function readUserConfigObject() {
+      const raw = await readText(cfgFile)
+      if (raw == null) return {}
+      try {
+        const obj = parseJsonc(raw)
+        return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : {}
+      } catch {
+        return {}
+      }
     }
 
-    function statusText() {
-      const n = counts()
-      const armLabel = state.arm === "A" ? "A — без тестовых плагинов" : "B — с тестовыми плагинами"
-      const tested = config.testedPlugins.length ? config.testedPlugins.join(", ") : "не заданы (только наблюдение)"
-      return [
-        `AB Lab v${VERSION} · проект ${path.basename(projectDir)}`,
-        `Новое плечо: ${armLabel} · блок №${state.blockIndex + 1} · накоплено ${fmtInt(state.tokensInBlock)} / ${fmtInt(config.blockTokens)} токенов · переключений: ${state.switches}`,
-        `Тестовые плагины (B): ${tested}`,
-        `Переключатель конфига: ${toggle.status}${toggle.status === "foreign" ? " — чужой .opencode/opencode.jsonc, не трогаю" : ""}`,
-        `Задач: A=${n.A}, B=${n.B} · данные: ${dir}`,
-        `Отчёт: /ab-report (файл report.md в папке данных)`,
-      ].join("\n")
+    async function writeUserConfigObject(obj) {
+      await writeFileWithBackup(cfgFile, JSON.stringify(obj, null, 2) + "\n")
     }
 
-    function reportNotice(report) {
-      const s = report.summary
-      const a = s.arms.A
-      const b = s.arms.B
-      const lines = [
-        `AB Lab: отчёт обновлён · ${files.report}`,
-        `Задач: A=${a.tasks}, B=${b.tasks} · токенов на задачу (среднее): A=${fmtInt(a.avgTokensPerTask)}, B=${fmtInt(b.avgTokensPerTask)} · вывод: ${s.verdict}`,
-      ]
-      if (s.warnings.length) lines.push(`Предупреждений: ${s.warnings.length} (см. report.md, раздел 1)`)
-      return lines.join("\n")
+    function activeRootIDs(excludeID) {
+      const out = []
+      for (const [sid, m] of sessionMeta.entries()) {
+        if (m.isRoot && !m.final && sid !== excludeID) out.push(sid)
+      }
+      return out
+    }
+
+    async function markParallel(ids, at) {
+      for (const id of ids) {
+        const m = sessionMeta.get(id)
+        if (!m || m.parallel) continue
+        m.parallel = true
+        await appendEvent({ t: at, type: "session.parallel", sessionID: id })
+      }
     }
 
     async function observeSession(sessionID, sessionArm, at) {
       let activeTested = null
+      let armCheck = "unknown"
       try {
         const list = await ctx.plugin.list()
         activeTested = activeTestedPlugins(list, config.testedPlugins)
-      } catch (e) {
+        armCheck = "ok"
+      } catch {
         activeTested = null
+        armCheck = "unknown"
       }
       let armMismatch = false
-      if (activeTested !== null) {
-        armMismatch = sessionArm === "B" ? activeTested.length < config.testedPlugins.length : activeTested.length > 0
+      if (armCheck === "ok") {
+        const expected = new Set(config.testedPlugins.map(packageName).filter(Boolean))
+        const active = new Set(activeTested)
+        armMismatch = sessionArm === "B" ? [...expected].some((p) => !active.has(p)) : active.size > 0
+        armCheck = armMismatch ? "mismatch" : "ok"
       }
       observedSessions.add(sessionID)
-      await appendEvent({ t: at, type: "session.observe", sessionID, arm: sessionArm, armMismatch, activeTested })
+      await appendEvent({ t: at, type: "session.observe", sessionID, arm: sessionArm, armMismatch, armCheck, activeTested })
     }
 
     async function onRootIdle(sessionID, at) {
@@ -271,14 +344,128 @@ export default Plugin.define({
       const s = runtime.sessions[sessionID]
       if (!s || s.openTask < 0) return
       await appendEvent({ t: at, type: "session.final", sessionID })
-      await saveState()
+      m.final = true
+      if (config.testedPlugins.length && s.experimentId === state.experimentId) {
+        state = addBlockTasks(state, config, 1, at)
+      }
+      await saveState(at)
       await writeOutputs(at)
     }
 
+    async function closeActiveRoots(at) {
+      const ids = []
+      for (const [sid, m] of sessionMeta.entries()) {
+        if (m.isRoot && !m.final) ids.push(sid)
+      }
+      for (const id of ids) await onRootIdle(id, at)
+    }
+
+    async function collectActual() {
+      try {
+        const list = await ctx.plugin.list()
+        return computeActualState(list, config, state.arm)
+      } catch (e) {
+        return { arm: state.arm, known: false, expectedTested: [], activeTested: [], matched: false, missing: [], unexpected: [], error: errMsg(e) }
+      }
+    }
+
+    function pct(value, max) {
+      return max > 0 ? Math.max(0, Math.min(100, Math.round(((Number(value) || 0) / max) * 100))) : 0
+    }
+
+    async function statusPayload(at = Date.now()) {
+      const report = buildReport({ config, state, runtime, generatedAt: at, projectDir, version: VERSION, toggle, configError })
+      const s = report.summary
+      const actual = await collectActual()
+      return {
+        ok: true,
+        version: VERSION,
+        rpcVersion: RPC_VERSION,
+        dataVersion: DATA_VERSION,
+        projectDir,
+        dataDir: dir,
+        reportPath: files.report,
+        summaryPath: files.summary,
+        enabled: config.enabled,
+        paused: config.paused,
+        stopped,
+        collecting: config.enabled && !config.paused,
+        config: {
+          enabled: config.enabled,
+          testedPlugins: [...config.testedPlugins],
+          blockTokens: config.blockTokens,
+          blockTasks: config.blockTasks,
+          startArm: config.startArm,
+          manageProjectConfig: config.manageProjectConfig,
+          promptPreviewChars: config.promptPreviewChars,
+          paused: config.paused,
+        },
+        experiment: {
+          id: state.experimentId,
+          startedAt: state.experimentStartedAt,
+          observeOnly: !config.testedPlugins.length,
+          testedPlugins: [...config.testedPlugins],
+        },
+        arm: state.arm,
+        switches: state.switches,
+        lastSwitchAt: state.lastSwitchAt,
+        block: {
+          index: state.blockIndex,
+          tokens: state.tokensInBlock,
+          blockTokens: config.blockTokens,
+          tasks: state.tasksInBlock || 0,
+          blockTasks: config.blockTasks,
+          tokensPct: pct(state.tokensInBlock, config.blockTokens),
+          tasksPct: config.blockTasks > 0 ? pct(state.tasksInBlock, config.blockTasks) : 0,
+        },
+        toggle,
+        configError,
+        lastEventAt,
+        now: at,
+        actual,
+        readiness: s.readiness,
+        warnings: s.warnings,
+        summary: s,
+      }
+    }
+
+    async function statusText() {
+      const p = await statusPayload()
+      const s = p.summary
+      const armLabel = p.arm === "A" ? "A — стандартная работа, без проверяемых плагинов" : "B — стандартная работа + проверяемые плагины"
+      const tested = p.config.testedPlugins.length ? p.config.testedPlugins.join(", ") : "не заданы (только наблюдение)"
+      const excluded = s.tasksExcluded.mismatch + s.tasksExcluded.unknown + s.tasksExcluded.parallel
+      return [
+        `AB Lab v${VERSION} · проект ${path.basename(projectDir)} · эксперимент ${p.experiment.id || "— (наблюдение)"}`,
+        `Следующее плечо: ${armLabel} · блок №${p.block.index + 1} · ${fmtInt(p.block.tokens)} / ${fmtInt(p.block.blockTokens)} токенов · ${p.block.tasks} / ${p.block.blockTasks > 0 ? p.block.blockTasks : "∞"} задач · переключений: ${p.switches}`,
+        `Сбор: ${!p.enabled ? "остановлен" : p.paused ? "пауза" : "активен"} · фактические плагины: ${p.actual.matched ? "совпадают с плечом" : p.actual.known ? "НЕ совпадают с плечом" : "не удалось проверить"}`,
+        `Проверяемые плагины (B): ${tested}`,
+        `Переключатель конфига: ${p.toggle.status}${p.toggle.status === "foreign" ? " — чужой .opencode/opencode.jsonc, не трогаю" : ""}`,
+        `Готовность: ${s.readiness.label} · задач A=${s.arms.A.tasks}, B=${s.arms.B.tasks} · исключено: ${excluded} · данные: ${dir}`,
+        `Отчёт: /ab-report (report.md в папке данных) · оценка задачи: /ab-rate good|bad|1-5 · пауза: /ab-pause · стоп: /ab-stop`,
+      ].join("\n")
+    }
+
+    function reportNotice(report) {
+      const s = report.summary
+      const a = s.arms.A
+      const b = s.arms.B
+      const excluded = s.tasksExcluded.mismatch + s.tasksExcluded.unknown + s.tasksExcluded.parallel + s.tasksExcluded.otherExperiment
+      const lines = [
+        `AB Lab: отчёт обновлён · ${files.report}`,
+        `Эксперимент ${s.experimentId || "— (наблюдение)"} · готовность: ${s.readiness.label}`,
+        `Задач в сравнении: A=${a.tasks}, B=${b.tasks} (исключено ${excluded}) · токенов на задачу: A=${fmtInt(a.avgTokensPerTask)}, B=${fmtInt(b.avgTokensPerTask)} · свежие: A=${fmtInt(a.avgFreshPerTask)}, B=${fmtInt(b.avgFreshPerTask)}`,
+      ]
+      if (s.warnings.length) lines.push(`Предупреждений: ${s.warnings.length} (см. report.md, раздел 1)`)
+      return lines.join("\n")
+    }
+
     async function handleEvent(event) {
+      if (stopped || config.paused) return
       const type = event && event.type
       const data = (event && event.data) || {}
       const at = typeof (event && event.created) === "number" ? event.created : Date.now()
+      lastEventAt = Math.max(lastEventAt, at)
 
       if (type === "session.created") {
         const id = data.sessionID
@@ -287,31 +474,52 @@ export default Plugin.define({
         if (parentID) {
           const parent = sessionMeta.get(parentID)
           const rootID = parent ? parent.rootID : parentID
-          const arm = runtime.sessions[rootID]?.arm ?? (parent ? parent.arm : state.arm)
-          sessionMeta.set(id, { rootID, isRoot: false, arm })
-          await rawAppend({ t: at, type: "session.link", sessionID: id, rootID, arm })
+          const root = runtime.sessions[rootID]
+          const arm = root?.arm ?? (parent ? parent.arm : state.arm)
+          const experimentId = root?.experimentId ?? state.experimentId ?? null
+          sessionMeta.set(id, { rootID, isRoot: false, arm, experimentId, parallel: false, final: false })
+          await rawAppend({ t: at, type: "session.link", sessionID: id, rootID, arm, experimentId })
           return
         }
         // Новая корневая сессия: при необходимости переключаем плечо и проектный конфиг ДО её первого хода.
         if (needsRotation(state, config)) {
           const rot = rotateArm(state, config, at)
           state = rot.state
-          await saveState()
+          await saveState(at)
           if (rot.switched) {
-            await rawAppend({ t: at, type: "arm.switch", from: rot.from, to: rot.to, blockIndex: state.blockIndex, tokensSpent: rot.tokensSpent, arm: rot.to })
-            await syncConfig(state.arm)
+            await appendEvent({
+              t: at,
+              type: "arm.switch",
+              from: rot.from,
+              to: rot.to,
+              blockIndex: state.blockIndex,
+              tokensSpent: rot.tokensSpent,
+              tasksSpent: rot.tasksSpent,
+              arm: rot.to,
+              experimentId: state.experimentId,
+            })
+            if (config.enabled) await syncConfig(state.arm)
           }
         } else if (config.testedPlugins.length) {
           await syncConfig(state.arm)
         }
+        const others = activeRootIDs(id)
+        let parallel = false
+        if (others.length) {
+          parallel = true
+          await markParallel(others, at)
+        }
         const arm = state.arm
-        sessionMeta.set(id, { rootID: id, isRoot: true, arm })
+        const experimentId = state.experimentId ?? null
+        sessionMeta.set(id, { rootID: id, isRoot: true, arm, experimentId, parallel, final: false })
         await appendEvent({
           t: at,
           type: "session.created",
           sessionID: id,
           rootID: id,
           parentID: null,
+          experimentId,
+          parallel,
           directory: (data.location && data.location.directory) || projectDir,
           title: typeof data.title === "string" ? data.title : null,
           agent: typeof data.agent === "string" ? data.agent : null,
@@ -352,6 +560,14 @@ export default Plugin.define({
         if (!m || !m.isRoot) return
         const text = typeof (item.payload && item.payload.text) === "string" ? item.payload.text : ""
         if (!text.trim()) return
+        if (m.final) {
+          m.final = false
+          const others = activeRootIDs(data.sessionID)
+          if (others.length) await markParallel([data.sessionID, ...others], at)
+          if (m.experimentId !== (state.experimentId ?? null)) {
+            // сессия из прошлого эксперимента продолжается — её задачи не попадут в текущее сравнение
+          }
+        }
         if (config.testedPlugins.length && !observedSessions.has(data.sessionID)) {
           await observeSession(data.sessionID, m.arm, at)
         }
@@ -360,6 +576,7 @@ export default Plugin.define({
           type: "prompt",
           sessionID: data.sessionID,
           arm: m.arm,
+          experimentId: m.experimentId,
           preview: makePromptPreview(text, config.promptPreviewChars),
           chars: text.length,
         })
@@ -373,6 +590,7 @@ export default Plugin.define({
             model: modelLabel(data.model),
             agent: typeof data.agent === "string" ? data.agent : null,
           })
+          if (pendingSteps.size > 500) pendingSteps.delete(pendingSteps.keys().next().value)
         }
         return
       }
@@ -407,7 +625,7 @@ export default Plugin.define({
         })
         if (config.testedPlugins.length) {
           state = addBlockTokens(state, config, sumTokens(tk), at)
-          await saveState()
+          await saveState(at)
         }
         return
       }
@@ -453,60 +671,310 @@ export default Plugin.define({
       }
     }
 
-    // Восстановление после перезапуска: незавершённые шаги/инструменты не помним — это допустимо (latency/имя = 0/"?").
-    const pendingSteps = new Map()
-    const pendingTools = new Map()
+    function startEvents() {
+      if (eventLoopStarted || stopped || !config.enabled) return
+      eventLoopStarted = true
+      void (async () => {
+        try {
+          for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+            try {
+              await enqueue(() => handleEvent(event))
+            } catch (e) {
+              console.error(PREFIX, "event error:", errMsg(e))
+            }
+          }
+        } catch (e) {
+          if (!controller.signal.aborted) console.error(PREFIX, "subscription error:", errMsg(e))
+        }
+      })()
+    }
 
-    await syncConfig(state.arm).catch((e) => console.error(PREFIX, "sync error:", (e && e.message) || e))
-    if (events.length) await writeOutputs().catch((e) => console.error(PREFIX, "report error:", (e && e.message) || e))
+    async function applyConfigUpdate(next, at = Date.now()) {
+      const prevExp = state.experimentId ?? experimentIdFor(config)
+      const nextExp = experimentIdFor(next)
+      const wasStopped = stopped
+      config = next
+      configError = null
+      stopped = !config.enabled
+      if (nextExp !== prevExp) {
+        // Смена набора/версий плагинов = новый эксперимент: активные сессии помечаем как параллельные (недостоверные).
+        const activeIDs = []
+        for (const [sid, m] of sessionMeta.entries()) if (m.isRoot && !m.final) activeIDs.push(sid)
+        await markParallel(activeIDs, at)
+        state = initialState(config, at)
+        await rawAppend({ t: at, type: "experiment.start", experimentId: nextExp, testedPlugins: [...config.testedPlugins], arm: state.arm })
+        await syncConfig(state.arm)
+        await saveState(at)
+        if (config.enabled) startEvents()
+        await writeOutputs(at)
+        return
+      }
+      if (!config.enabled) {
+        await closeActiveRoots(at)
+        await rawAppend({ t: at, type: "experiment.stop", experimentId: state.experimentId })
+        await syncConfig("A")
+        await saveState(at)
+        await writeOutputs(at)
+        return
+      }
+      if (wasStopped && config.enabled) {
+        await syncConfig(state.arm)
+        await saveState(at)
+        startEvents()
+        await writeOutputs(at)
+        return
+      }
+      if (config.testedPlugins.length) await syncConfig(state.arm)
+      await saveState(at)
+    }
+
+    async function updateConfigFromPatch(patch, at = Date.now()) {
+      const p = patch && typeof patch === "object" ? patch : {}
+      const clean = {}
+      if (Array.isArray(p.testedPlugins)) clean.testedPlugins = p.testedPlugins.filter((x) => typeof x === "string").map((x) => x.trim()).filter(Boolean)
+      if (p.blockTokens !== undefined) clean.blockTokens = Number(p.blockTokens)
+      if (p.blockTasks !== undefined) clean.blockTasks = Number(p.blockTasks)
+      if (p.startArm === "A" || p.startArm === "B") clean.startArm = p.startArm
+      if (typeof p.manageProjectConfig === "boolean") clean.manageProjectConfig = p.manageProjectConfig
+      if (typeof p.paused === "boolean") clean.paused = p.paused
+      if (typeof p.enabled === "boolean") clean.enabled = p.enabled
+      if (p.promptPreviewChars !== undefined) clean.promptPreviewChars = Number(p.promptPreviewChars)
+      const cur = await readUserConfigObject()
+      const merged = { ...cur, ...clean }
+      for (const k of Object.keys(merged)) if (merged[k] === undefined) delete merged[k]
+      const next = normalizeConfig(merged)
+      await writeUserConfigObject(merged)
+      if (next.paused && !config.paused) await closeActiveRoots(at)
+      await applyConfigUpdate(next, at)
+      return statusPayload(at)
+    }
+
+    async function setPaused(paused, at = Date.now()) {
+      if (config.paused === paused) return
+      if (paused) await closeActiveRoots(at)
+      const cur = await readUserConfigObject()
+      const merged = { ...cur, paused: !!paused }
+      await writeUserConfigObject(merged)
+      config = normalizeConfig(merged)
+      await saveState(at)
+      await writeOutputs(at)
+    }
+
+    async function stopExperiment(at = Date.now()) {
+      await closeActiveRoots(at)
+      await rawAppend({ t: at, type: "experiment.stop", experimentId: state.experimentId, testedPlugins: [...config.testedPlugins] })
+      const cur = await readUserConfigObject()
+      const merged = { ...cur, enabled: false }
+      await writeUserConfigObject(merged)
+      config = normalizeConfig(merged)
+      stopped = true
+      await syncConfig("A")
+      await saveState(at)
+      await writeOutputs(at)
+    }
+
+    async function forceSwitch(at = Date.now()) {
+      if (!config.testedPlugins.length) throw new Error("Проверяемые плагины не заданы — переключать нечего.")
+      if (stopped) throw new Error("Сбор остановлен — сначала возобновите эксперимент.")
+      if (config.paused) throw new Error("Измерения на паузе — сначала продолжите сбор.")
+      await closeActiveRoots(at)
+      const from = state.arm
+      const to = otherArm(from)
+      const tokensSpent = state.tokensInBlock
+      const tasksSpent = state.tasksInBlock || 0
+      state = { ...state, arm: to, blockIndex: state.blockIndex + 1, tokensInBlock: 0, tasksInBlock: 0, switches: state.switches + 1, lastSwitchAt: at, updatedAt: at }
+      await appendEvent({
+        t: at,
+        type: "arm.switch",
+        from,
+        to,
+        blockIndex: state.blockIndex,
+        tokensSpent,
+        tasksSpent,
+        arm: to,
+        experimentId: state.experimentId,
+        forced: true,
+      })
+      await syncConfig(to)
+      await saveState(at)
+      await writeOutputs(at)
+      return statusPayload(at)
+    }
+
+    async function rateLastTask(value, at = Date.now()) {
+      const rating = normalizeRating(value)
+      if (rating === null) throw new Error("Оценка должна быть good, bad или числом 1–5.")
+      const task = latestFinalizedTask(runtime, state.experimentId)
+      if (!task) throw new Error("Нет завершённых задач для оценки.")
+      await appendEvent({ t: at, type: "rate", taskID: task.id, rating, experimentId: state.experimentId })
+      await writeOutputs(at)
+      return { task, rating }
+    }
 
     const sendNotice = async (sessionID, text) => {
       try {
         await ctx.session.synthetic({ sessionID, text })
       } catch (e) {
-        console.error(PREFIX, "synthetic failed:", (e && e.message) || e)
+        console.error(PREFIX, "synthetic failed:", errMsg(e))
       }
     }
 
-    await ctx.command.transform((editor) => {
+    // ---------- RPC для GUI (OpenCode Desktop, capability server-rpc у GUI-части) ----------
+
+    const rpcHandlers = {
+      async status() {
+        return enqueue(() => statusPayload())
+      },
+      async report() {
+        return enqueue(async () => {
+          const at = Date.now()
+          const report = await writeOutputs(at)
+          return {
+            ok: true,
+            version: VERSION,
+            generatedAt: at,
+            markdown: report.markdown,
+            aiPrompt: AI_ANALYSIS_PROMPT,
+            summary: report.summary,
+            reportPath: files.report,
+            summaryPath: files.summary,
+            dataDir: dir,
+          }
+        })
+      },
+      async saveConfig(input) {
+        return enqueue(() => updateConfigFromPatch(input && typeof input === "object" ? input : {}))
+      },
+      async pause(input) {
+        return enqueue(async () => {
+          const at = Date.now()
+          await setPaused(!!(input && input.paused), at)
+          return statusPayload(at)
+        })
+      },
+      async rate(input) {
+        return enqueue(async () => {
+          const at = Date.now()
+          const res = await rateLastTask(input && input.rating, at)
+          const payload = await statusPayload(at)
+          return { ...payload, ratedTask: res.task.id, rating: res.rating }
+        })
+      },
+      async switchArm() {
+        return enqueue(() => forceSwitch())
+      },
+      async stopExperiment() {
+        return enqueue(async () => {
+          const at = Date.now()
+          await stopExperiment(at)
+          return statusPayload(at)
+        })
+      },
+    }
+
+    try {
+      rpcRegistration = await ctx.rpc.register(AbLabRpc, rpcHandlers)
+    } catch (e) {
+      console.error(PREFIX, "rpc register failed:", errMsg(e))
+    }
+
+    // ---------- команды TUI ----------
+
+    commandRegistration = await ctx.command.transform((editor) => {
       editor.add({
         name: "ab-status",
-        description: "AB Lab: текущее плечо, прогресс блока токенов и число замеров",
+        description: "AB Lab: текущее плечо, прогресс блока токенов/задач, готовность данных и число замеров",
         async execute({ sessionID }) {
-          await sendNotice(sessionID, statusText())
+          try {
+            await sendNotice(sessionID, await enqueue(() => statusText()))
+          } catch (e) {
+            console.error(PREFIX, "status error:", errMsg(e))
+            await sendNotice(sessionID, `AB Lab: не удалось получить статус: ${errMsg(e)}`)
+          }
         },
       })
       editor.add({
         name: "ab-report",
-        description: "AB Lab: пересобрать report.md для ИИ-анализа и показать краткий итог",
+        description: "AB Lab: пересобрать report.md и показать краткий итог",
         async execute({ sessionID }) {
           try {
-            const report = await writeOutputs()
+            const report = await enqueue(async () => writeOutputs())
             await sendNotice(sessionID, reportNotice(report))
           } catch (e) {
-            console.error(PREFIX, "report error:", (e && e.message) || e)
-            await sendNotice(sessionID, `AB Lab: не удалось собрать отчёт: ${(e && e.message) || e}`)
+            console.error(PREFIX, "report error:", errMsg(e))
+            await sendNotice(sessionID, `AB Lab: не удалось собрать отчёт: ${errMsg(e)}`)
+          }
+        },
+      })
+      editor.add({
+        name: "ab-rate",
+        description: "AB Lab: оценить последнюю завершённую задачу — /ab-rate good | bad | 1-5",
+        async execute({ sessionID, prompt }) {
+          try {
+            const raw = String((prompt && prompt.text) || "").trim()
+            const token = raw.split(/\s+/).filter(Boolean).pop() || ""
+            const res = await enqueue(() => rateLastTask(token))
+            await sendNotice(sessionID, `AB Lab: задача ${res.task.id} оценена: ${res.rating}. Оценка войдёт в отчёт (задачи: good/bad/1–5).`)
+          } catch (e) {
+            await sendNotice(sessionID, `AB Lab: ${errMsg(e)} Используйте /ab-rate good | bad | 1-5.`)
+          }
+        },
+      })
+      editor.add({
+        name: "ab-pause",
+        description: "AB Lab: приостановить или продолжить измерения (плечо и конфиг не меняются)",
+        async execute({ sessionID }) {
+          try {
+            const was = config.paused
+            await enqueue(async () => {
+              const at = Date.now()
+              await setPaused(!was, at)
+            })
+            await sendNotice(sessionID, `AB Lab: ${!was ? "измерения приостановлены (плечо и проектный конфиг не меняются)" : "измерения возобновлены"}.`)
+          } catch (e) {
+            await sendNotice(sessionID, `AB Lab: не удалось изменить паузу: ${errMsg(e)}`)
+          }
+        },
+      })
+      editor.add({
+        name: "ab-stop",
+        description: "AB Lab: остановить эксперимент и вернуть управляемый проектный конфиг в стандартное состояние (плечо A)",
+        async execute({ sessionID }) {
+          try {
+            await enqueue(async () => {
+              const at = Date.now()
+              await stopExperiment(at)
+            })
+            await sendNotice(sessionID, "AB Lab: эксперимент остановлен (enabled=false), управляемый проектный конфиг возвращён в стандартное состояние — плечо A, без проверяемых плагинов.")
+          } catch (e) {
+            await sendNotice(sessionID, `AB Lab: не удалось остановить эксперимент: ${errMsg(e)}`)
           }
         },
       })
     })
 
-    const controller = new AbortController()
-    void (async () => {
-      try {
-        for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-          try {
-            await handleEvent(event)
-          } catch (e) {
-            console.error(PREFIX, "event error:", (e && e.message) || e)
-          }
-        }
-      } catch (e) {
-        if (!controller.signal.aborted) console.error(PREFIX, "subscription error:", (e && e.message) || e)
-      }
-    })()
+    if (config.enabled) {
+      await syncConfig(state.arm).catch((e) => console.error(PREFIX, "sync error:", errMsg(e)))
+      if (events.length) await writeOutputs().catch((e) => console.error(PREFIX, "report error:", errMsg(e)))
+      startEvents()
+      console.log(PREFIX, `v${VERSION} loaded for ${projectDir} · arm=${state.arm} · exp=${state.experimentId || "observe"} · data=${dir}`)
+    } else {
+      await syncConfig("A").catch((e) => console.error(PREFIX, "sync error:", errMsg(e)))
+      console.log(PREFIX, `v${VERSION} stopped (enabled=false) for ${projectDir} · managed project config restored to arm A · data=${dir}`)
+    }
 
-    console.log(PREFIX, `v${VERSION} loaded for ${projectDir} · arm=${state.arm} · data=${dir}`)
-    return () => controller.abort()
+    return async () => {
+      controller.abort()
+      try {
+        if (rpcRegistration && typeof rpcRegistration.dispose === "function") await rpcRegistration.dispose()
+      } catch {
+        /* ignore */
+      }
+      try {
+        if (commandRegistration && typeof commandRegistration.dispose === "function") await commandRegistration.dispose()
+      } catch {
+        /* ignore */
+      }
+    }
   },
 })

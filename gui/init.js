@@ -1,0 +1,1132 @@
+// AB Lab — GUI-часть для OpenCode Desktop (contract 1.22).
+// Панель показывает статус эксперимента A/B, позволяет выбрать проверяемые плагины для плеча B,
+// управлять паузой/остановкой и смотреть результат. Вся работа с файлами и статистикой — на сервере (RPC id "u-ab-lab").
+
+const plugin = require("@opencode/plugin");
+const ui = require("@opencode/ui");
+
+const RPC_ID = "u-ab-lab";
+const PANEL_ID = "lab";
+const CHIP_SLOT = "chip";
+const POLL_SECONDS = 5;
+
+module.exports = plugin.defineWindow((ctx) => {
+  const I18n = ctx.GetService("I18n");
+  const Server = ctx.GetService("Server");
+  const Composer = ctx.GetService("Composer");
+  const Sessions = ctx.GetService("Sessions");
+  const Layout = ctx.GetService("Layout");
+  const System = ctx.GetService("System");
+  const Theme = ctx.GetService("Theme");
+  const App = ctx.GetService("App");
+
+  const changed = ctx.CreateSignal();
+
+  const pluginEditor = ctx.CreateEditor("");
+  const tokensEditor = ctx.CreateEditor("150000");
+  const tasksEditor = ctx.CreateEditor("5");
+
+  const state = {
+    data: null,
+    report: null,
+    error: "",
+    loading: false,
+    loadedOnce: false,
+    busy: "",
+    actionError: "",
+    noticeKey: "",
+    formDirty: false,
+    formError: "",
+    formArm: "A",
+    openReport: false,
+    openDiag: false,
+    confirmStop: false,
+    copied: false,
+  };
+
+  let disposed = false;
+  let syncingForm = false;
+  let requestSeq = 0;
+  let pollHandle = null;
+  let windowShown = true;
+  let serverUp = true;
+  let formRev = 0;
+
+  // ---------- small helpers ----------
+
+  function triggerChange() {
+    if (!disposed) changed.Fire();
+  }
+
+  function fmtInt(n) {
+    return String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0");
+  }
+
+  function fmtSec(ms) {
+    const v = Number(ms) || 0;
+    return v >= 1000 ? (v / 1000).toFixed(1).replace(".", ",") : v.toFixed(0);
+  }
+
+  function timeStr(ms) {
+    const v = Number(ms) || 0;
+    if (!v) return "—";
+    try {
+      const d = new Date(v);
+      const p = (x) => String(x).padStart(2, "0");
+      return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+    } catch {
+      return "—";
+    }
+  }
+
+  function short(text, max) {
+    const s = String(text == null ? "" : text);
+    return s.length > max ? s.slice(0, max - 1) + "…" : s;
+  }
+
+  function dot(color, size) {
+    const s = size || 8;
+    return ui.box({ w: s, h: s, radius: s / 2, fill: color });
+  }
+
+  function emptyList(list) {
+    return Array.isArray(list) && list.length ? list.join(", ") : "—";
+  }
+
+  function deltaColor(text) {
+    const s = String(text || "");
+    if (s.startsWith("-")) return "status-success";
+    if (s.startsWith("+")) return "status-danger";
+    return "text-faint";
+  }
+
+  function currentSessionId() {
+    try {
+      const r = Sessions && typeof Sessions.Routed === "function" ? Sessions.Routed() : null;
+      if (r && r.id) return r.id;
+    } catch {
+      /* ignore */
+    }
+    return "";
+  }
+
+  function directoryFor(sessionId) {
+    try {
+      const sid = sessionId || currentSessionId();
+      if (sid && Sessions && typeof Sessions.Get === "function") {
+        const s = Sessions.Get(sid);
+        if (s && s.directory) return s.directory;
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      const r = Sessions && typeof Sessions.Routed === "function" ? Sessions.Routed() : null;
+      if (r && r.directory) return r.directory;
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (Composer && typeof Composer.Directory === "function") {
+        const d = Composer.Directory();
+        if (d) return d;
+      }
+    } catch {
+      /* ignore */
+    }
+    return state.data && state.data.projectDir ? state.data.projectDir : "";
+  }
+
+  // ---------- data loading (RPC) ----------
+
+  async function rpc(method, input, sessionId) {
+    const directory = directoryFor(sessionId);
+    const opts = directory ? { directory } : undefined;
+    let res;
+    try {
+      res = await Server.RpcAsync(RPC_ID, method, input || {}, opts);
+    } catch (e) {
+      throw new Error(String((e && e.message) || e));
+    }
+    if (!res || !res.ok) {
+      let msg = res && res.error ? String(res.error) : "";
+      if (res && res.json && typeof res.json === "object") {
+        const j = res.json;
+        const d = j.data && typeof j.data === "object" ? j.data : null;
+        if (j.message) msg = String(j.message);
+        else if (j.error) msg = typeof j.error === "string" ? j.error : String(j.error.message || "");
+        else if (d && d.message) msg = String(d.message);
+      }
+      if (!msg && res && res.text) msg = short(String(res.text), 200);
+      if (!msg) msg = "HTTP " + (res && res.status ? res.status : 0);
+      throw new Error(msg);
+    }
+    return res.json || {};
+  }
+
+  function applyStatus(status) {
+    if (!status || typeof status !== "object") return;
+    state.data = status;
+    if (status.config && !state.formDirty) {
+      syncingForm = true;
+      try {
+        const pluginsText = (status.config.testedPlugins || []).join("\n");
+        if (pluginEditor.Text() !== pluginsText) pluginEditor.SetText(pluginsText);
+        const tokensText = String(status.config.blockTokens);
+        if (tokensEditor.Text() !== tokensText) tokensEditor.SetText(tokensText);
+        const tasksText = String(status.config.blockTasks);
+        if (tasksEditor.Text() !== tasksText) tasksEditor.SetText(tasksText);
+        state.formArm = status.config.startArm === "B" ? "B" : "A";
+        state.formError = "";
+      } finally {
+        syncingForm = false;
+      }
+      formRev++;
+    }
+  }
+
+  function refresh(sessionId, manual) {
+    if (disposed) return;
+    if (state.loading && !manual) return;
+    const seq = ++requestSeq;
+    state.loading = true;
+    if (!state.loadedOnce) triggerChange();
+    const sid = sessionId || currentSessionId();
+    task.spawn(async () => {
+      try {
+        const status = await rpc("status", {}, sid);
+        let report = null;
+        if (manual || !state.report) report = await rpc("report", {}, sid).catch(() => null);
+        if (disposed || seq !== requestSeq) return;
+        applyStatus(status);
+        if (report && report.markdown) state.report = report;
+        state.error = "";
+        state.loadedOnce = true;
+      } catch (e) {
+        if (disposed || seq !== requestSeq) return;
+        state.error = String((e && e.message) || e);
+      } finally {
+        if (!disposed && seq === requestSeq) {
+          state.loading = false;
+          triggerChange();
+        }
+      }
+    });
+  }
+
+  function runAction(name, sessionId, fn, noticeKey) {
+    if (state.busy || disposed) return;
+    state.busy = name;
+    state.actionError = "";
+    state.formError = "";
+    state.noticeKey = "";
+    state.confirmStop = false;
+    triggerChange();
+    task.spawn(async () => {
+      try {
+        const res = await fn();
+        if (disposed) return;
+        if (res && res.ok && res.config) {
+          state.formDirty = false;
+          applyStatus(res);
+        }
+        state.busy = "";
+        state.noticeKey = noticeKey || "";
+        triggerChange();
+        refresh(sessionId, true);
+      } catch (e) {
+        if (disposed) return;
+        state.busy = "";
+        state.actionError = String((e && e.message) || e);
+        triggerChange();
+      }
+    });
+  }
+
+  function resetForm() {
+    if (state.busy) return;
+    state.formDirty = false;
+    state.formError = "";
+    if (state.data) applyStatus(state.data);
+    triggerChange();
+  }
+
+  function doSave(sessionId) {
+    if (state.busy) return;
+    const testedPlugins = pluginEditor
+      .Text()
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const tokensRaw = tokensEditor.Text().trim().replace(/[\s\u00A0]+/g, "");
+    const tasksRaw = tasksEditor.Text().trim().replace(/[\s\u00A0]+/g, "");
+    const blockTokens = Number(tokensRaw);
+    const blockTasks = tasksRaw === "" ? 5 : Number(tasksRaw);
+    if (!Number.isFinite(blockTokens) || blockTokens < 1000) {
+      state.formError = I18n.T("form.errorTokens");
+      triggerChange();
+      return;
+    }
+    if (!Number.isFinite(blockTasks) || blockTasks < 0) {
+      state.formError = I18n.T("form.errorTasks");
+      triggerChange();
+      return;
+    }
+    state.formError = "";
+    runAction(
+      "save",
+      sessionId,
+      () =>
+        rpc(
+          "saveConfig",
+          {
+            testedPlugins,
+            blockTokens: Math.floor(blockTokens),
+            blockTasks: Math.floor(blockTasks),
+            startArm: state.formArm === "B" ? "B" : "A",
+          },
+          sessionId,
+        ),
+      "notice.saved",
+    );
+  }
+
+  function togglePause(sessionId) {
+    const d = state.data;
+    if (!d || !d.enabled || state.busy) return;
+    const next = !d.paused;
+    runAction("pause", sessionId, () => rpc("pause", { paused: next }, sessionId), next ? "notice.paused" : "notice.resumed");
+  }
+
+  function stopExperiment(sessionId) {
+    runAction("stop", sessionId, () => rpc("stopExperiment", {}, sessionId), "notice.stopped");
+  }
+
+  function startExperiment(sessionId) {
+    runAction("start", sessionId, () => rpc("saveConfig", { enabled: true }, sessionId), "notice.started");
+  }
+
+  function forceSwitch(sessionId) {
+    runAction("switch", sessionId, () => rpc("switchArm", {}, sessionId), "notice.switched");
+  }
+
+  function rateLast(sessionId, rating) {
+    runAction("rate", sessionId, () => rpc("rate", { rating }, sessionId), "notice.rated");
+  }
+
+  function copyReport(sessionId) {
+    const md = state.report && state.report.markdown ? state.report.markdown : "";
+    if (!md) {
+      refresh(sessionId, true);
+      return;
+    }
+    try {
+      System.CopyText(md);
+      state.copied = true;
+      triggerChange();
+      task.delay(1.5, () => {
+        if (disposed) return;
+        state.copied = false;
+        triggerChange();
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function openPanel(sessionId) {
+    const sid = sessionId || currentSessionId();
+    try {
+      if (Layout && typeof Layout.OpenPanel === "function") Layout.OpenPanel(PANEL_ID, sid ? { sessionId: sid } : undefined);
+    } catch {
+      /* ignore */
+    }
+    refresh(sid, true);
+  }
+
+  function toggleDiag() {
+    state.openDiag = !state.openDiag;
+    triggerChange();
+  }
+
+  function toggleReport() {
+    state.openReport = !state.openReport;
+    triggerChange();
+  }
+
+  // ---------- chip (session.header slot) ----------
+
+  function chipInfo() {
+    const d = state.data;
+    if (!d) {
+      if (state.error) return { dot: "text-faint", text: "AB Lab", sub: "—", tip: state.error };
+      return { dot: "text-faint", text: "AB Lab", sub: "…", tip: I18n.T("chip.loading") };
+    }
+    if (!d.enabled) return { dot: "text-faint", text: "AB Lab", sub: I18n.T("chip.stopped"), tip: I18n.T("chip.stoppedTip") };
+    if (d.paused) return { dot: "status-warning", text: "AB Lab", sub: d.arm + " · " + I18n.T("chip.paused"), tip: I18n.T("chip.pausedTip") };
+    const observe = d.experiment && d.experiment.observeOnly;
+    if (observe) return { dot: "status-success", text: "AB Lab", sub: "A · " + I18n.T("chip.observe"), tip: I18n.T("chip.observeTip") };
+    const pct = Math.max(d.block.tokensPct || 0, d.block.tasksPct || 0);
+    const mismatch = d.actual && d.actual.known && !d.actual.matched;
+    const tip = I18n.T("chip.tip", {
+      arm: d.arm,
+      pct,
+      tokens: fmtInt(d.block.tokens),
+      max: fmtInt(d.block.blockTokens),
+      tasks: fmtInt(d.block.tasks),
+      taskMax: d.block.blockTasks > 0 ? fmtInt(d.block.blockTasks) : "∞",
+    });
+    return {
+      dot: mismatch ? "status-danger" : "status-success",
+      text: "AB Lab",
+      sub: d.arm + " · " + pct + "%" + (mismatch ? " !" : ""),
+      tip: mismatch ? tip + "\n" + I18n.T("chip.mismatchTip") : tip,
+    };
+  }
+
+  function chipVersion() {
+    const d = state.data;
+    const t = Theme && typeof Theme.Current === "function" ? Theme.Current() : { id: "-", scheme: "-" };
+    return [
+      changed.Version(),
+      I18n.Locale().id,
+      t.id,
+      t.scheme,
+      d ? d.version : "-",
+      d ? d.now : 0,
+      d ? d.arm : "-",
+      d ? (d.enabled ? "1" : "0") + (d.paused ? "1" : "0") : "-",
+      d ? (d.experiment && d.experiment.id) || "-" : "-",
+      d ? (d.experiment && d.experiment.observeOnly ? "o" : "c") : "-",
+      d ? d.block.tokens + ":" + d.block.tasks + ":" + d.switches : "-",
+      d && d.actual ? (d.actual.matched ? "m" : "x") + (d.actual.known ? "k" : "u") : "-",
+      state.error ? "e" : "n",
+    ].join("|");
+  }
+
+  function renderChip(view, props) {
+    const sessionId = props && props.sessionId;
+    const compact = !!(props && props.compact);
+    return view.Memo("ab-lab:chip-root", chipVersion() + ":" + (compact ? "c" : "f"), () => {
+      const info = chipInfo();
+      const kids = [dot(info.dot, 8)];
+      if (!compact) {
+        kids.push(ui.text(info.text, { size: 12, weight: "semibold", color: "text-chrome", noWrap: true }));
+        if (info.sub) kids.push(ui.text(info.sub, { size: 12, weight: "medium", color: "text-muted", noWrap: true }));
+      } else {
+        kids.push(ui.text(state.data && state.data.arm ? state.data.arm : "AB", { size: 12, weight: "semibold", color: "text-chrome", noWrap: true }));
+      }
+      const chip = ui.row(
+        {
+          key: "ab-lab:chip",
+          h: 24,
+          px: 6,
+          gap: 6,
+          align: "center",
+          radius: 4,
+          hover: "surface-hover",
+          hoverTransition: "instant",
+          cursor: "pointer",
+          role: "button",
+          focusable: true,
+          label: "AB Lab",
+          help: info.tip,
+          helpSide: "bottom",
+          onPress: view.Handler(() => openPanel(sessionId)),
+        },
+        kids,
+      );
+      return ui.row({ gap: 6, align: "center" }, [chip]);
+    });
+  }
+
+  // ---------- panel ----------
+
+  function card(title, children) {
+    return ui.col({ w: "full", gap: 8, p: 10, radius: 8, fill: "surface-1" }, [
+      ui.text(title, { size: 12, weight: "semibold", color: "text-strong", noWrap: true }),
+      ...children.filter(Boolean),
+    ]);
+  }
+
+  function labelText(text, extra) {
+    return ui.text(text, Object.assign({ size: 11, color: "text-faint", wrap: true }, extra || {}));
+  }
+
+  function metricRow(label, a, b, delta, dcolor) {
+    return ui.row({ w: "full", gap: 6, align: "center" }, [
+      ui.text(label, { size: 12, color: "text-weak", grow: 1, shrink: true, noWrap: true, truncate: true }),
+      ui.text(a, { size: 12, color: "text-strong", w: 64, textAlign: "right", tabular: true, noWrap: true }),
+      ui.text(b, { size: 12, color: "text-strong", w: 64, textAlign: "right", tabular: true, noWrap: true }),
+      ui.text(delta, { size: 12, color: dcolor || "text-faint", w: 62, textAlign: "right", tabular: true, noWrap: true }),
+    ]);
+  }
+
+  function renderNow(d, view, sessionId) {
+    const s = d.summary || {};
+    const observe = !!(d.experiment && d.experiment.observeOnly);
+    const collectingText = !d.enabled ? I18n.T("status.stopped") : d.paused ? I18n.T("status.paused") : observe ? I18n.T("status.observe") : I18n.T("status.active");
+    const collectingVariant = !d.enabled ? "neutral" : d.paused ? "warning" : observe ? "subtle" : "success";
+
+    const kids = [];
+
+    // arm + collection state
+    const armText = d.arm === "A" ? I18n.T("now.armA") : I18n.T("now.armB");
+    const armDesc = d.arm === "A" ? I18n.T("now.armADesc") : I18n.T("now.armBDesc");
+    kids.push(
+      ui.row({ w: "full", gap: 8, align: "center" }, [
+        ui.badge({ text: d.arm, variant: d.arm === "B" ? "accent" : "neutral", standard: true }),
+        ui.col({ gap: 1, grow: 1, shrink: true, minW: 0 }, [
+          ui.text(I18n.T("now.arm"), { size: 11, color: "text-faint", noWrap: true }),
+          ui.text(armText, { size: 13, weight: "semibold", color: "text-strong", noWrap: true }),
+          ui.text(armDesc, { size: 11, color: "text-weak", wrap: true }),
+        ]),
+        ui.badge({ text: collectingText, variant: collectingVariant }),
+      ]),
+    );
+
+    // actual plugin state
+    const actual = d.actual || {};
+    const actualBadge = !actual.known
+      ? { text: I18n.T("now.actualUnknown"), variant: "neutral" }
+      : actual.matched
+        ? { text: I18n.T("now.actualOk"), variant: "success" }
+        : { text: I18n.T("now.actualMismatch"), variant: "danger" };
+    const actualKids = [
+      ui.row({ w: "full", gap: 6, align: "center" }, [
+        ui.text(I18n.T("now.actual"), { size: 11, color: "text-faint", grow: 1, shrink: true, noWrap: true }),
+        ui.badge(actualBadge),
+      ]),
+    ];
+    if (actual.known && !actual.matched) {
+      if (actual.missing && actual.missing.length) actualKids.push(ui.text(I18n.T("now.missing", { list: actual.missing.join(", ") }), { size: 11, color: "status-danger", wrap: true }));
+      if (actual.unexpected && actual.unexpected.length) actualKids.push(ui.text(I18n.T("now.unexpected", { list: actual.unexpected.join(", ") }), { size: 11, color: "status-danger", wrap: true }));
+      if (actual.expectedTested && actual.expectedTested.length) actualKids.push(ui.text(I18n.T("now.expectedList", { list: actual.expectedTested.join(", ") }), { size: 11, color: "text-weak", wrap: true }));
+    }
+    kids.push(ui.col({ w: "full", gap: 3 }, actualKids));
+
+    // experiment + block progress
+    const expId = d.experiment && d.experiment.id ? d.experiment.id : I18n.T("now.experimentNone");
+    const expRow = [
+      ui.text(I18n.T("now.experiment") + ": " + expId, { size: 11, color: "text-weak", grow: 1, shrink: true, noWrap: true, mono: !!d.experiment && !!d.experiment.id }),
+    ];
+    if (observe) expRow.push(ui.badge({ text: I18n.T("now.observeBadge"), variant: "subtle" }));
+    kids.push(ui.row({ w: "full", gap: 6, align: "center" }, expRow));
+
+    if (observe) {
+      kids.push(labelText(I18n.T("block.observeNote"), { color: "text-weak" }));
+    } else {
+      const blk = d.block;
+      kids.push(
+        ui.progressBar({
+          value: Math.min(blk.tokens, blk.blockTokens || 1),
+          max: blk.blockTokens || 1,
+          tone: blk.tokensPct >= 100 ? "warning" : "accent",
+          height: 6,
+          w: "full",
+        }),
+      );
+      kids.push(
+        ui.row({ w: "full", gap: 6, align: "center" }, [
+          ui.text(I18n.T("block.tokens", { tokens: fmtInt(blk.tokens), max: fmtInt(blk.blockTokens) }), { size: 11, color: "text-weak", grow: 1, shrink: true, noWrap: true }),
+          ui.text(
+            blk.blockTasks > 0
+              ? I18n.T("block.tasks", { tasks: fmtInt(blk.tasks), max: fmtInt(blk.blockTasks) })
+              : I18n.T("block.tasksOff", { tasks: fmtInt(blk.tasks) }),
+            { size: 11, color: "text-weak", noWrap: true },
+          ),
+        ]),
+      );
+    }
+    if (d.paused) {
+      kids.push(ui.col({ w: "full", gap: 4, p: 8, radius: 6, fill: "status-warning-bg" }, [ui.text(I18n.T("block.pausedNote"), { size: 11, color: "status-warning", wrap: true })]));
+    }
+    kids.push(
+      ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
+        ui.text(I18n.T("block.index", { n: d.block.index + 1 }), { size: 11, color: "text-faint", noWrap: true }),
+        ui.text(I18n.T("block.switches", { n: d.switches }), { size: 11, color: "text-faint", noWrap: true }),
+        ui.text(d.lastEventAt ? I18n.T("now.lastEvent", { time: timeStr(d.lastEventAt) }) : I18n.T("now.noEvents"), { size: 11, color: "text-faint", noWrap: true }),
+      ]),
+    );
+
+    if (d.toggle && (d.toggle.status === "foreign" || d.toggle.status === "disabled" || d.toggle.status === "error")) {
+      const msg =
+        d.toggle.status === "foreign"
+          ? I18n.T("toggle.foreign")
+          : d.toggle.status === "disabled"
+            ? I18n.T("toggle.disabled")
+            : I18n.T("toggle.error", { message: String(d.toggle.message || "") });
+      kids.push(ui.col({ w: "full", gap: 4, p: 8, radius: 6, fill: "status-warning-bg" }, [ui.text(msg, { size: 11, color: "status-warning", wrap: true })]));
+    }
+
+    return card(I18n.T("section.now"), kids);
+  }
+
+  function renderSettings(d, view, sessionId) {
+    const busy = !!state.busy;
+    const kids = [];
+    if (state.formDirty && !busy) kids.push(ui.badge({ text: I18n.T("form.dirty"), variant: "warning" }));
+
+    kids.push(labelText(I18n.T("field.plugins"), { size: 12, color: "text-strong", weight: "semibold" }));
+    kids.push(
+      ui.field({
+        key: "ab-lab:plugins",
+        editor: pluginEditor,
+        multiline: true,
+        mono: true,
+        placeholder: I18n.T("field.pluginsPlaceholder"),
+        disabled: busy,
+      }),
+    );
+    kids.push(labelText(I18n.T("field.pluginsHint")));
+    kids.push(labelText(I18n.T("field.pluginsNote")));
+
+    kids.push(
+      ui.row({ w: "full", gap: 8, align: "start" }, [
+        ui.col({ gap: 3, grow: 1, shrink: true, minW: 0 }, [
+          ui.text(I18n.T("field.blockTokens"), { size: 12, color: "text-strong", weight: "semibold", noWrap: true }),
+          ui.field({ key: "ab-lab:tokens", editor: tokensEditor, mono: true, disabled: busy }),
+        ]),
+        ui.col({ gap: 3, grow: 1, shrink: true, minW: 0 }, [
+          ui.text(I18n.T("field.blockTasks"), { size: 12, color: "text-strong", weight: "semibold", noWrap: true }),
+          ui.field({ key: "ab-lab:tasks", editor: tasksEditor, mono: true, disabled: busy }),
+        ]),
+      ]),
+    );
+    kids.push(labelText(I18n.T("field.blockTasksHint")));
+
+    kids.push(
+      ui.col({ gap: 4 }, [
+        ui.text(I18n.T("field.startArm"), { size: 12, color: "text-strong", weight: "semibold", noWrap: true }),
+        ui.tabs({
+          items: [
+            { id: "A", label: I18n.T("field.startArmA") },
+            { id: "B", label: I18n.T("field.startArmB") },
+          ],
+          value: state.formArm,
+          variant: "pill",
+          size: "small",
+          onChange: view.Handler((ev) => {
+            if (busy) return;
+            const next = ev && ev.value === "B" ? "B" : "A";
+            state.formArm = next;
+            state.formDirty = true;
+            formRev++;
+            triggerChange();
+          }),
+        }),
+      ]),
+    );
+
+    if (state.formError) kids.push(ui.text(state.formError, { size: 11, color: "status-danger", wrap: true }));
+    if (state.actionError) kids.push(ui.text(I18n.T("error.action", { message: state.actionError }), { size: 11, color: "status-danger", wrap: true }));
+    if (state.noticeKey) kids.push(ui.text(I18n.T(state.noticeKey), { size: 11, color: "status-success", wrap: true }));
+
+    kids.push(
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui.button({
+          key: "ab-lab:save",
+          text: busy === "save" ? I18n.T("status.loading") : I18n.T("action.save"),
+          variant: "primary",
+          size: "small",
+          disabled: busy,
+          onPress: view.Handler(() => doSave(sessionId)),
+        }),
+        ui.button({
+          key: "ab-lab:reset",
+          text: I18n.T("action.reset"),
+          variant: "outline",
+          size: "small",
+          disabled: busy || !state.formDirty,
+          onPress: view.Handler(() => resetForm()),
+        }),
+      ]),
+    );
+
+    return card(I18n.T("section.settings"), kids);
+  }
+
+  function renderControls(d, view, sessionId) {
+    const busy = !!state.busy;
+    const observe = !!(d.experiment && d.experiment.observeOnly);
+    const kids = [];
+    const buttons = [];
+
+    if (!d.enabled) {
+      kids.push(labelText(I18n.T("diag.stopNote"), { color: "text-weak" }));
+      buttons.push(
+        ui.button({
+          key: "ab-lab:start",
+          text: busy === "start" ? I18n.T("status.loading") : I18n.T("action.start"),
+          variant: "primary",
+          size: "small",
+          disabled: busy,
+          onPress: view.Handler(() => startExperiment(sessionId)),
+        }),
+      );
+    } else {
+      buttons.push(
+        ui.button({
+          key: "ab-lab:pause",
+          text: d.paused ? I18n.T("action.resume") : I18n.T("action.pause"),
+          variant: d.paused ? "primary" : "outline",
+          size: "small",
+          disabled: busy,
+          onPress: view.Handler(() => togglePause(sessionId)),
+        }),
+      );
+    }
+    buttons.push(
+      ui.button({
+        key: "ab-lab:rebuild",
+        text: busy === "report" ? I18n.T("status.loading") : I18n.T("action.rebuild"),
+        icon: "refresh",
+        variant: "outline",
+        size: "small",
+        disabled: busy,
+        onPress: view.Handler(() => refresh(sessionId, true)),
+      }),
+    );
+    if (d.enabled && !state.confirmStop) {
+      buttons.push(
+        ui.button({
+          key: "ab-lab:stop",
+          text: I18n.T("action.stop"),
+          icon: "outline-trash",
+          variant: "ghost",
+          size: "small",
+          disabled: busy,
+          onPress: view.Handler(() => {
+            state.confirmStop = true;
+            triggerChange();
+          }),
+        }),
+      );
+    }
+    kids.push(ui.row({ w: "full", gap: 6, align: "center", wrap: true }, buttons));
+
+    if (d.enabled && state.confirmStop) {
+      kids.push(
+        ui.col({ w: "full", gap: 6, p: 8, radius: 6, fill: "status-warning-bg" }, [
+          ui.text(I18n.T("diag.stopNote"), { size: 11, color: "status-warning", wrap: true }),
+          ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+            ui.button({
+              key: "ab-lab:stop-confirm",
+              text: busy === "stop" ? I18n.T("status.loading") : I18n.T("action.confirmStop"),
+              variant: "danger",
+              size: "small",
+              disabled: busy,
+              onPress: view.Handler(() => stopExperiment(sessionId)),
+            }),
+            ui.button({
+              key: "ab-lab:stop-cancel",
+              text: I18n.T("action.cancel"),
+              variant: "outline",
+              size: "small",
+              disabled: busy,
+              onPress: view.Handler(() => {
+                state.confirmStop = false;
+                triggerChange();
+              }),
+            }),
+          ]),
+        ]),
+      );
+    }
+
+    // Diagnostics: forced switch
+    const diagKids = [labelText(I18n.T("diag.note"))];
+    diagKids.push(
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui.button({
+          key: "ab-lab:switch",
+          text: busy === "switch" ? I18n.T("status.loading") : I18n.T("action.switchArm"),
+          variant: "outline",
+          size: "small",
+          disabled: busy || !d.enabled || d.paused || observe,
+          onPress: view.Handler(() => forceSwitch(sessionId)),
+        }),
+      ]),
+    );
+    kids.push(
+      ui.collapsible(
+        {
+          key: "ab-lab:diag",
+          title: I18n.T("diag.title"),
+          open: state.openDiag,
+          ghost: true,
+          size: "small",
+          onToggle: view.Handler(() => toggleDiag()),
+        },
+        diagKids,
+      ),
+    );
+
+    return card(I18n.T("section.controls"), kids);
+  }
+
+  function renderResult(d, view, sessionId) {
+    const s = d.summary || {};
+    const A = (s.arms && s.arms.A) || {};
+    const B = (s.arms && s.arms.B) || {};
+    const delta = s.delta || {};
+    const readiness = s.readiness || d.readiness || {};
+    const observe = !!(d.experiment && d.experiment.observeOnly);
+    const quality = s.quality || { note: "", A: {}, B: {} };
+    const excluded = s.tasksExcluded || { mismatch: 0, unknown: 0, parallel: 0, otherExperiment: 0 };
+    const kids = [];
+
+    if (observe) {
+      kids.push(ui.col({ w: "full", gap: 4, p: 8, radius: 6, fill: "surface-1" }, [ui.text(I18n.T("res.observeOnly"), { size: 11, color: "text-weak", wrap: true })]));
+    }
+
+    // readiness
+    const level = readiness.level || "insufficient";
+    const rVariant = level === "extended" ? "success" : level === "preliminary" ? "accent" : level === "first" ? "warning" : "neutral";
+    kids.push(
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui.text(I18n.T("res.readiness") + ":", { size: 11, color: "text-faint", noWrap: true }),
+        ui.badge({ text: readiness.label || "—", variant: rVariant }),
+      ]),
+    );
+    if (readiness.note) kids.push(labelText(readiness.note));
+
+    // table
+    const avgErrors = (arm) => (Number(arm.avgErrorSteps) || 0) + (Number(arm.avgToolErrors) || 0);
+    const errVal = (arm) => {
+      const v = avgErrors(arm);
+      return v ? v.toFixed(2).replace(".", ",") : "0";
+    };
+    kids.push(
+      ui.col({ w: "full", gap: 4 }, [
+        ui.row({ w: "full", gap: 6, align: "center" }, [
+          ui.text(I18n.T("res.metric"), { size: 11, color: "text-faint", grow: 1, shrink: true, noWrap: true }),
+          ui.text(I18n.T("res.colA"), { size: 11, color: "text-faint", w: 64, textAlign: "right", noWrap: true }),
+          ui.text(I18n.T("res.colB"), { size: 11, color: "text-faint", w: 64, textAlign: "right", noWrap: true }),
+          ui.text(I18n.T("res.colDelta"), { size: 11, color: "text-faint", w: 62, textAlign: "right", noWrap: true }),
+        ]),
+        metricRow(I18n.T("res.metricTasks"), String(A.tasks || 0), String(B.tasks || 0), "—"),
+        metricRow(I18n.T("res.metricTokens"), fmtInt(A.avgTokensPerTask), fmtInt(B.avgTokensPerTask), delta.avgTokensPerTask || "—", deltaColor(delta.avgTokensPerTask)),
+        metricRow(I18n.T("res.metricFresh"), fmtInt(A.avgFreshPerTask), fmtInt(B.avgFreshPerTask), delta.avgFreshPerTask || "—", deltaColor(delta.avgFreshPerTask)),
+        metricRow(I18n.T("res.metricCacheRead"), fmtInt(A.avgCacheRead), fmtInt(B.avgCacheRead), delta.avgCacheRead || "—", deltaColor(delta.avgCacheRead)),
+        metricRow(I18n.T("res.metricLatency"), fmtSec(A.avgLatencyMs), fmtSec(B.avgLatencyMs), delta.avgLatencyMs || "—", deltaColor(delta.avgLatencyMs)),
+        metricRow(I18n.T("res.metricErrors"), errVal(A), errVal(B), "—"),
+        metricRow(I18n.T("res.metricQuality"), (A.good || 0) + " / " + (A.bad || 0), (B.good || 0) + " / " + (B.bad || 0), "—"),
+      ]),
+    );
+
+    // quality note + rating buttons
+    const rated = (Number(A.rated) || 0) + (Number(B.rated) || 0);
+    kids.push(ui.text(rated > 0 ? I18n.T("res.qualityRated") + " " + (quality.note || "") : I18n.T("res.qualityNone"), { size: 11, color: "text-weak", wrap: true }));
+    const hasTasks = (Number(s.tasksTotalInExperiment) || 0) > 0;
+    kids.push(
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui.text(I18n.T("res.rateLast"), { size: 11, color: "text-faint", noWrap: true }),
+        ui.button({
+          key: "ab-lab:rate-good",
+          text: I18n.T("action.rateGood"),
+          variant: "outline",
+          size: "small",
+          disabled: !!state.busy || !hasTasks || !d.enabled,
+          onPress: view.Handler(() => rateLast(sessionId, "good")),
+        }),
+        ui.button({
+          key: "ab-lab:rate-bad",
+          text: I18n.T("action.rateBad"),
+          variant: "outline",
+          size: "small",
+          disabled: !!state.busy || !hasTasks || !d.enabled,
+          onPress: view.Handler(() => rateLast(sessionId, "bad")),
+        }),
+      ]),
+    );
+
+    // per-model breakdown
+    const models = Array.isArray(s.models) ? s.models : [];
+    if (models.length > 1) {
+      kids.push(labelText(I18n.T("res.modelsTitle"), { size: 12, color: "text-strong", weight: "semibold" }));
+      for (const m of models) {
+        kids.push(
+          ui.text(
+            I18n.T("res.modelLine", {
+              model: m.model,
+              a: m.tasksA,
+              b: m.tasksB,
+              ta: fmtInt(m.avgTokensPerTaskA),
+              tb: fmtInt(m.avgTokensPerTaskB),
+              delta: m.deltaTokensPerTask || "—",
+            }),
+            { size: 11, color: "text-weak", wrap: true },
+          ),
+        );
+      }
+    }
+
+    const excludedTotal = (Number(excluded.mismatch) || 0) + (Number(excluded.unknown) || 0) + (Number(excluded.parallel) || 0) + (Number(excluded.otherExperiment) || 0);
+    if (excludedTotal > 0) {
+      kids.push(
+        ui.text(
+          I18n.T("res.excluded", {
+            mismatch: excluded.mismatch || 0,
+            unknown: excluded.unknown || 0,
+            parallel: excluded.parallel || 0,
+            other: excluded.otherExperiment || 0,
+          }),
+          { size: 11, color: "text-weak", wrap: true },
+        ),
+      );
+    }
+
+    // warnings
+    const warnings = Array.isArray(s.warnings) ? s.warnings : [];
+    kids.push(labelText(I18n.T("res.warnings"), { size: 12, color: "text-strong", weight: "semibold" }));
+    if (warnings.length) {
+      for (const w of warnings) kids.push(ui.text("• " + w, { size: 11, color: "text-weak", wrap: true }));
+    } else {
+      kids.push(ui.text(I18n.T("res.noWarnings"), { size: 11, color: "text-weak", wrap: true }));
+    }
+
+    // copy report + reveal
+    kids.push(
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui.button({
+          key: "ab-lab:copy",
+          text: state.copied ? I18n.T("action.copied") : I18n.T("action.copyReport"),
+          icon: state.copied ? "check" : "copy",
+          variant: "primary",
+          size: "small",
+          disabled: !!state.busy || !(state.report && state.report.markdown),
+          onPress: view.Handler(() => copyReport(sessionId)),
+        }),
+        ui.button({
+          key: "ab-lab:reveal",
+          text: I18n.T("action.reveal"),
+          icon: "folder",
+          variant: "outline",
+          size: "small",
+          disabled: !d.dataDir,
+          onPress: view.Handler(() => {
+            try {
+              if (d.dataDir) System.Reveal(d.dataDir);
+            } catch {
+              /* ignore */
+            }
+          }),
+        }),
+      ]),
+    );
+    kids.push(labelText(I18n.T("res.copyHint")));
+    if (d.reportPath) kids.push(ui.text(I18n.T("res.footer", { report: d.reportPath }), { size: 10, color: "text-faint", wrap: true, selectable: true }));
+
+    // full report (collapsible)
+    const md = state.report && state.report.markdown ? state.report.markdown : "";
+    kids.push(
+      ui.collapsible(
+        {
+          key: "ab-lab:report-md",
+          title: I18n.T("section.report"),
+          open: state.openReport,
+          ghost: true,
+          size: "small",
+          onToggle: view.Handler(() => toggleReport()),
+        },
+        [md ? ui.markdown({ source: md, size: 12, selectable: true }) : ui.text(I18n.T("res.noReport"), { size: 11, color: "text-weak", wrap: true })],
+      ),
+    );
+
+    return card(I18n.T("section.result"), kids);
+  }
+
+  function panelVersion() {
+    const d = state.data;
+    const t = Theme && typeof Theme.Current === "function" ? Theme.Current() : { id: "-", scheme: "-" };
+    return [
+      changed.Version(),
+      formRev,
+      I18n.Locale().id,
+      t.id,
+      t.scheme,
+      d ? d.version : "-",
+      d ? d.now : 0,
+      d ? d.arm : "-",
+      d ? (d.enabled ? "1" : "0") + (d.paused ? "1" : "0") : "-",
+      d ? (d.experiment && d.experiment.id) || "-" : "-",
+      d ? (d.experiment && d.experiment.observeOnly ? "o" : "c") : "-",
+      d ? d.block.tokens + ":" + d.block.tasks + ":" + d.block.tokensPct + ":" + d.block.tasksPct + ":" + d.switches + ":" + (d.lastEventAt || 0) : "-",
+      d && d.actual ? (d.actual.matched ? "m" : "x") + (d.actual.known ? "k" : "u") + ":" + (d.actual.missing || []).join(",") : "-",
+      d && d.toggle ? d.toggle.status : "-",
+      state.loading ? "1" : "0",
+      state.busy,
+      state.error ? "e" : "n",
+      state.formDirty ? "d" : "n",
+      state.formError,
+      state.actionError,
+      state.noticeKey,
+      state.formArm,
+      state.openReport ? "r" : "-",
+      state.openDiag ? "g" : "-",
+      state.confirmStop ? "s" : "-",
+      state.copied ? "c" : "-",
+      state.report && state.report.summary ? state.report.summary.generatedAt || 0 : 0,
+      state.report && state.report.markdown ? state.report.markdown.length : 0,
+    ].join("|");
+  }
+
+  function renderPanel(view, sessionId) {
+    return view.Memo("ab-lab:panel", panelVersion(), () => {
+      const d = state.data;
+      const t = Theme && typeof Theme.Current === "function" ? Theme.Current() : { id: "-", scheme: "-" };
+      const rootKids = [];
+
+      // header
+      const hdr = [
+        dot(d ? (!d.enabled ? "text-faint" : d.paused ? "status-warning" : "status-success") : "text-faint", 8),
+        ui.text(I18n.T("panel.title"), { size: 14, weight: "semibold", color: "text-strong", noWrap: true }),
+        d ? ui.badge({ text: "v" + d.version, variant: "subtle" }) : null,
+        ui.spacer({ grow: 1 }),
+        d && d.dataDir
+          ? ui.iconButton({
+              key: "ab-lab:hdr-folder",
+              icon: "folder",
+              label: I18n.T("action.reveal"),
+              size: "small",
+              variant: "ghost",
+              onPress: view.Handler(() => {
+                try {
+                  System.Reveal(d.dataDir);
+                } catch {
+                  /* ignore */
+                }
+              }),
+            })
+          : null,
+        ui.iconButton({
+          key: "ab-lab:hdr-refresh",
+          icon: "refresh",
+          label: I18n.T("action.refresh"),
+          size: "small",
+          variant: "ghost",
+          disabled: state.loading,
+          onPress: view.Handler(() => refresh(sessionId, true)),
+        }),
+      ];
+      rootKids.push(ui.row({ w: "full", gap: 6, align: "center" }, hdr));
+      rootKids.push(labelText(I18n.T("panel.subtitle")));
+
+      // error banner
+      if (state.error) {
+        const errKids = [ui.text(I18n.T("error.title"), { size: 12, weight: "semibold", color: "status-danger" }), ui.text(short(state.error, 300), { size: 11, color: "text-weak", wrap: true })];
+        if (!d) errKids.push(ui.text(I18n.T("error.offlineHint"), { size: 11, color: "text-faint", wrap: true }));
+        errKids.push(
+          ui.button({
+            key: "ab-lab:retry",
+            text: I18n.T("action.retry"),
+            icon: "refresh",
+            variant: "outline",
+            size: "small",
+            onPress: view.Handler(() => refresh(sessionId, true)),
+          }),
+        );
+        rootKids.push(ui.col({ w: "full", gap: 6, p: 10, radius: 8, fill: d ? "status-warning-bg" : "status-danger-bg" }, errKids));
+      }
+
+      if (!d) {
+        if (!state.error) rootKids.push(ui.text(I18n.T("status.loading"), { size: 12, color: "text-weak" }));
+        rootKids.push(ui.text("v0.2.0 · contract 1.22 · RPC " + RPC_ID, { size: 10, color: "text-faint", wrap: true }));
+        return ui.col({ w: "full", gap: 10, p: 12, fill: "bg-base", scrollY: true }, rootKids);
+      }
+
+      rootKids.push(renderNow(d, view, sessionId));
+      rootKids.push(renderSettings(d, view, sessionId));
+      rootKids.push(renderControls(d, view, sessionId));
+      rootKids.push(renderResult(d, view, sessionId));
+      rootKids.push(ui.text("AB Lab " + d.version + " · contract 1.22 · RPC " + RPC_ID + " v" + d.rpcVersion + " · data v" + d.dataVersion, { size: 10, color: "text-faint", wrap: true }));
+
+      return ui.col({ w: "full", gap: 10, p: 12, fill: "bg-base", scrollY: true }, rootKids);
+    });
+  }
+
+  // ---------- contributions ----------
+
+  ctx.AddSlot({ id: CHIP_SLOT, at: "session.header", order: 1, render: (view, props) => renderChip(view, props) });
+
+  ctx.AddPanel({
+    id: PANEL_ID,
+    title: I18n.T("panel.tab"),
+    description: I18n.T("panel.subtitle"),
+    width: 470,
+    first: true,
+    fallback: true,
+    mobile: { title: I18n.T("panel.tab"), order: 0, kind: "drawer" },
+    render: (view, props) => renderPanel(view, props && props.sessionId),
+  });
+
+  ctx.AddCommand({
+    id: "open",
+    title: I18n.T("panel.title"),
+    description: I18n.T("panel.subtitle"),
+    keywords: "ab lab a/b замер эксперимент плагины оптимизация",
+    run: () => openPanel(),
+  });
+
+  // ---------- lifecycle ----------
+
+  function schedulePoll() {
+    if (disposed) return;
+    pollHandle = task.delay(POLL_SECONDS, () => {
+      pollHandle = null;
+      if (disposed) return;
+      if (windowShown && serverUp && !state.loading) refresh(null, false);
+      schedulePoll();
+    });
+  }
+
+  I18n.Changed.Connect(() => triggerChange());
+  Theme.Changed.Connect(() => triggerChange());
+
+  try {
+    Sessions.RoutedChanged.Connect(() => {
+      state.report = null;
+      state.formDirty = false;
+      refresh(null, true);
+      triggerChange();
+    });
+  } catch {
+    /* optional */
+  }
+  try {
+    Server.Connected.Connect((up) => {
+      serverUp = up !== false;
+      if (serverUp) refresh(null, false);
+      triggerChange();
+    });
+  } catch {
+    /* optional */
+  }
+  try {
+    App.VisibilityChanged.Connect((shown) => {
+      windowShown = shown !== false;
+      if (windowShown) refresh(null, false);
+      triggerChange();
+    });
+  } catch {
+    /* optional */
+  }
+
+  ctx.Disposing.Connect(() => {
+    disposed = true;
+    if (pollHandle != null) {
+      try {
+        task.cancel(pollHandle);
+      } catch {
+        /* already settled */
+      }
+      pollHandle = null;
+    }
+  });
+
+  task.defer(() => {
+    refresh(null, true);
+    schedulePoll();
+  });
+});

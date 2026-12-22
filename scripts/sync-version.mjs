@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Single source of truth for the plugin version: package.json.
 //
-//   node scripts/sync-version.mjs          sync src/core.mjs, VERSION.txt (if present) and README.md from package.json
+//   node scripts/sync-version.mjs          sync src/core.mjs, gui/plugin.toml, VERSION.txt (if present) and README.md from package.json
 //   node scripts/sync-version.mjs --check  validate only (used by `npm test` and `prepublishOnly`)
 //
 // Must agree with package.json "version":
 //   - src/core.mjs "export const VERSION = \"...\""   (runtime version used in reports and logs)
+//   - gui/plugin.toml version = "..."                 (manifest read by OpenCode Desktop for the GUI part)
 //   - VERSION.txt (optional local mirror; not tracked in Git and not shipped in the npm tarball)
 //   - CHANGELOG.md first "## X.Y.Z — YYYY-MM-DD" section
 //   - README.md status line and install commands (package@X.Y.Z and #vX.Y.Z)
@@ -20,6 +21,7 @@ const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 const paths = {
   pkg: join(ROOT, 'package.json'),
   core: join(ROOT, 'src', 'core.mjs'),
+  toml: join(ROOT, 'gui', 'plugin.toml'),
   versionTxt: join(ROOT, 'VERSION.txt'),
   changelog: join(ROOT, 'CHANGELOG.md'),
   readme: join(ROOT, 'README.md'),
@@ -50,6 +52,11 @@ const coreMatch = /^export const VERSION = "([^"]+)"\s*$/m.exec(coreRaw);
 if (!coreMatch) fail('src/core.mjs has no `export const VERSION = "..."` line');
 const oldVersion = coreMatch[1];
 const prev = parse(oldVersion, 'src/core.mjs VERSION');
+
+const tomlRaw = readFileSync(paths.toml, 'utf8');
+const tomlMatch = /^version = "([^"]+)"\s*$/m.exec(tomlRaw);
+if (!tomlMatch) fail('gui/plugin.toml has no `version = "..."` line');
+const tomlVersion = tomlMatch[1];
 
 const hasVersionTxt = existsSync(paths.versionTxt);
 const versionTxt = hasVersionTxt ? readFileSync(paths.versionTxt, 'utf8').trim() : '';
@@ -82,51 +89,79 @@ const readmeRaw = readFileSync(paths.readme, 'utf8');
 if (CHECK) {
   const problems = [];
   if (oldVersion !== version) problems.push(`src/core.mjs VERSION is ${oldVersion}, package.json is ${version}`);
+  if (tomlVersion !== version) problems.push(`gui/plugin.toml is ${tomlVersion}, package.json is ${version}`);
   if (hasVersionTxt && versionTxt !== version) problems.push(`VERSION.txt is ${versionTxt}, package.json is ${version}`);
   problems.push(...readmeProblems(readmeRaw));
   if (problems.length) {
     for (const p of problems) console.error('  - ' + p);
     fail('inconsistent versions (run "npm run version:sync")');
   }
-  console.log(`version OK: ${version} (package.json = src/core.mjs VERSION = CHANGELOG.md = README.md${hasVersionTxt ? ' = VERSION.txt' : ''})`);
+  console.log(`version OK: ${version} (package.json = src/core.mjs VERSION = gui/plugin.toml = CHANGELOG.md = README.md${hasVersionTxt ? ' = VERSION.txt' : ''})`);
   process.exit(0);
 }
 
 if (compare(next, prev) < 0) fail(`refusing to downgrade src/core.mjs VERSION from ${oldVersion} to ${version}`);
 
-if (oldVersion === version) {
-  const problems = readmeProblems(readmeRaw);
-  if (problems.length) {
-    for (const p of problems) console.error('  - ' + p);
-    fail('README.md is out of sync');
-  }
-  if (hasVersionTxt && versionTxt !== version) {
-    writeFileSync(paths.versionTxt, `${version}\n`);
-    console.log(`synced VERSION.txt -> ${version}`);
-  }
+const currentProblems = [];
+if (tomlVersion !== version) currentProblems.push(`gui/plugin.toml is ${tomlVersion}, package.json is ${version}`);
+if (hasVersionTxt && versionTxt !== version) currentProblems.push(`VERSION.txt is ${versionTxt}, package.json is ${version}`);
+currentProblems.push(...readmeProblems(readmeRaw));
+if (!currentProblems.length) {
   console.log(`version already in sync: ${version}`);
   process.exit(0);
 }
 
-const newCore = coreRaw.replace(/^export const VERSION = "[^"]+"\s*$/m, `export const VERSION = "${version}"`);
-const esc = escapeRegExp(oldVersion);
-let newReadme = readmeRaw;
-newReadme = newReadme.replace(new RegExp(`${escapeRegExp(PKG)}@${esc}`, 'g'), `${PKG}@${version}`);
-newReadme = newReadme.replace(new RegExp(`#v${esc}`, 'g'), `#v${version}`);
-newReadme = newReadme.replace(new RegExp(`(public repository, version\\s+)${esc}`, 'g'), `$1${version}`);
-newReadme = newReadme.replace(new RegExp(`(публичный репозиторий, версия\\s+)${esc}`, 'g'), `$1${version}`);
+// Собираем все устаревшие версии из файлов и ссылок README и заменяем их на актуальную.
+const olds = new Set();
+if (oldVersion !== version) olds.add(oldVersion);
+if (tomlVersion !== version) olds.add(tomlVersion);
+if (hasVersionTxt && versionTxt !== version) olds.add(versionTxt);
+const refRe = new RegExp(
+  `${escapeRegExp(PKG)}@(\\d+\\.\\d+\\.\\d+)|#v(\\d+\\.\\d+\\.\\d+)|(?:public repository, version|публичный репозиторий, версия)\\s+(\\d+\\.\\d+\\.\\d+)`,
+  'g',
+);
+for (const m of readmeRaw.matchAll(refRe)) {
+  const v = m[1] || m[2] || m[3];
+  if (v && v !== version) olds.add(v);
+}
 
+let newReadme = readmeRaw;
+for (const ov of olds) {
+  const esc = escapeRegExp(ov);
+  newReadme = newReadme.replace(new RegExp(`${escapeRegExp(PKG)}@${esc}`, 'g'), `${PKG}@${version}`);
+  newReadme = newReadme.replace(new RegExp(`#v${esc}`, 'g'), `#v${version}`);
+  newReadme = newReadme.replace(new RegExp(`(public repository, version\\s+)${esc}`, 'g'), `$1${version}`);
+  newReadme = newReadme.replace(new RegExp(`(публичный репозиторий, версия\\s+)${esc}`, 'g'), `$1${version}`);
+}
 const problems = readmeProblems(newReadme);
 if (problems.length) {
   for (const p of problems) console.error('  - ' + p);
-  fail(`README.md is still inconsistent after syncing ${oldVersion} -> ${version}`);
+  fail(`README.md is still inconsistent after syncing to ${version}`);
 }
 
-writeFileSync(paths.core, newCore);
-if (newReadme !== readmeRaw) writeFileSync(paths.readme, newReadme);
-if (hasVersionTxt && versionTxt !== version) writeFileSync(paths.versionTxt, `${version}\n`);
-console.log(`synced ${oldVersion} -> ${version}`);
-console.log('  src/core.mjs (VERSION)');
-if (hasVersionTxt) console.log('  VERSION.txt');
-if (newReadme !== readmeRaw) console.log('  README.md');
+const newCore = coreRaw.replace(/^export const VERSION = "[^"]+"\s*$/m, `export const VERSION = "${version}"`);
+const newToml = tomlRaw.replace(/^version = "[^"]+"\s*$/m, `version = "${version}"`);
+const changed = [];
+if (newCore !== coreRaw) {
+  writeFileSync(paths.core, newCore);
+  changed.push('src/core.mjs (VERSION)');
+}
+if (newToml !== tomlRaw) {
+  writeFileSync(paths.toml, newToml);
+  changed.push('gui/plugin.toml');
+}
+if (newReadme !== readmeRaw) {
+  writeFileSync(paths.readme, newReadme);
+  changed.push('README.md');
+}
+if (hasVersionTxt && versionTxt !== version) {
+  writeFileSync(paths.versionTxt, `${version}\n`);
+  changed.push('VERSION.txt');
+}
+if (!changed.length) {
+  console.log(`version already in sync: ${version}`);
+  process.exit(0);
+}
+console.log(`synced to ${version} (replaced: ${[...olds].join(', ') || '—'})`);
+for (const c of changed) console.log('  ' + c);
 console.log(`next: npm test, commit, tag v${version}, push, GitHub Release, npm publish`);

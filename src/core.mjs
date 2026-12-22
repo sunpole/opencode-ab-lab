@@ -1,8 +1,10 @@
-// opencode-ab-lab — чистая логика AB Lab: конфиг, состояние плеч, свёртка событий, отчёт.
+// opencode-ab-lab — чистая логика AB Lab: конфиг, эксперименты, плечи, свёртка событий, отчёт.
 // Без сети, без файловой системы и без сторонних зависимостей (только встроенный node:crypto).
 import { createHash } from "node:crypto"
 
-export const VERSION = "0.1.1"
+export const VERSION = "0.2.0"
+export const DATA_VERSION = 2
+export const RPC_VERSION = 1
 export const MANAGED_MARKER = "AB-LAB MANAGED FILE (opencode-ab-lab)"
 export const ARMS = ["A", "B"]
 
@@ -10,10 +12,20 @@ export const DEFAULT_CONFIG = {
   enabled: true,
   testedPlugins: [],
   blockTokens: 150000,
+  blockTasks: 5,
   startArm: "A",
   manageProjectConfig: true,
-  promptPreviewChars: 60,
+  promptPreviewChars: 0,
+  paused: false,
 }
+
+// Уровни готовности данных — ориентиры для интерфейса, НЕ статистическая значимость.
+export const READINESS_TIERS = [
+  { level: "insufficient", minTasksPerArm: 0, label: "недостаточно данных" },
+  { level: "first", minTasksPerArm: 3, label: "первые наблюдения (3–9 задач на плечо)" },
+  { level: "preliminary", minTasksPerArm: 10, label: "предварительное сравнение (10–29 задач на плечо)" },
+  { level: "extended", minTasksPerArm: 30, label: "расширенная выборка (30+ задач на плечо)" },
+]
 
 // ---------------------------------------------------------------- JSONC
 
@@ -95,15 +107,38 @@ export function normalizeConfig(raw) {
     ? r.testedPlugins.filter((x) => typeof x === "string" && x.trim() !== "").map((x) => x.trim())
     : []
   const block = Number(r.blockTokens)
+  const tasks = Number(r.blockTasks)
   const preview = Number(r.promptPreviewChars)
   return {
     enabled: r.enabled !== false,
     testedPlugins: [...new Set(tested)],
     blockTokens: Number.isFinite(block) ? Math.max(1000, Math.min(1e9, Math.floor(block))) : DEFAULT_CONFIG.blockTokens,
+    blockTasks: Number.isFinite(tasks) ? Math.max(0, Math.min(1000, Math.floor(tasks))) : DEFAULT_CONFIG.blockTasks,
     startArm: r.startArm === "B" ? "B" : "A",
     manageProjectConfig: r.manageProjectConfig !== false,
     promptPreviewChars: Number.isFinite(preview) ? Math.max(0, Math.min(300, Math.floor(preview))) : DEFAULT_CONFIG.promptPreviewChars,
+    paused: r.paused === true,
   }
+}
+
+/** Идентификатор эксперимента из точных спецификаций testedPlugins (порядок не важен). */
+export function experimentIdFor(config) {
+  const tested = config && Array.isArray(config.testedPlugins) ? config.testedPlugins.map((x) => String(x).trim()).filter(Boolean).sort() : []
+  if (!tested.length) return null
+  return "exp-" + createHash("sha1").update(tested.join("\n")).digest("hex").slice(0, 8)
+}
+
+/** Оценка качества задачи: good | bad | 1..5 | null. */
+export function normalizeRating(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const n = Math.round(value)
+    return n >= 1 && n <= 5 ? n : null
+  }
+  const s = String(value ?? "").trim().toLowerCase()
+  if (s === "good" || s === "хорошо" || s === "ok" || s === "+" || s === "👍") return "good"
+  if (s === "bad" || s === "плохо" || s === "-" || s === "👎") return "bad"
+  if (/^[1-5]$/.test(s)) return Number(s)
+  return null
 }
 
 /** Имя пакета из спецификации вида `pkg@1.2.3`, `@scope/pkg@latest`, `github:user/repo#ref`. */
@@ -151,6 +186,20 @@ export function activeTestedPlugins(pluginList, testedPlugins) {
   return active
 }
 
+/** Фактическое состояние плагинов относительно ожидаемого для текущего плеча (для GUI-индикатора). */
+export function computeActualState(pluginList, config, arm) {
+  const known = pluginList !== null && pluginList !== undefined
+  const tested = config && Array.isArray(config.testedPlugins) ? config.testedPlugins : []
+  const activeTested = known ? activeTestedPlugins(pluginList, tested) : []
+  const expectedPkgs = [...new Set(tested.map(packageName).filter(Boolean))]
+  const activeSet = new Set(activeTested)
+  if (arm === "B") {
+    const missing = expectedPkgs.filter((p) => !activeSet.has(p))
+    return { arm: "B", known, expectedTested: expectedPkgs, activeTested, matched: known && expectedPkgs.length > 0 && missing.length === 0, missing, unexpected: [] }
+  }
+  return { arm: "A", known, expectedTested: [], activeTested, matched: known && activeTested.length === 0, missing: [], unexpected: activeTested }
+}
+
 export function projectKey(directory) {
   const norm = String(directory ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
   const base = (norm.split("/").filter(Boolean).pop() || "project").replace(/[^a-z0-9._-]+/gi, "_").slice(0, 32) || "project"
@@ -165,12 +214,16 @@ export function otherArm(arm) {
 }
 
 export function initialState(config, now = 0) {
-  const canCompare = config.testedPlugins.length > 0
+  const experimentId = experimentIdFor(config)
+  const canCompare = experimentId !== null
   return {
-    version: 1,
+    version: DATA_VERSION,
+    experimentId,
+    experimentStartedAt: now,
     arm: canCompare && config.startArm === "B" ? "B" : "A",
     blockIndex: 0,
     tokensInBlock: 0,
+    tasksInBlock: 0,
     switches: 0,
     lastSwitchAt: null,
     createdAt: now,
@@ -180,16 +233,20 @@ export function initialState(config, now = 0) {
 
 export function normalizeState(raw, config, now = 0) {
   const base = initialState(config, now)
-  if (!raw || typeof raw !== "object" || raw.version !== 1) return base
+  if (!raw || typeof raw !== "object" || raw.version !== DATA_VERSION) return base
   const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : d)
-  const canCompare = config.testedPlugins.length > 0
+  // Смена набора/версий проверяемых плагинов = новый эксперимент: старые счётчики не переносим.
+  if ((raw.experimentId ?? null) !== (base.experimentId ?? null)) return base
+  const canCompare = base.experimentId !== null
   return {
     ...base,
     arm: canCompare ? (raw.arm === "B" ? "B" : "A") : "A",
     blockIndex: num(raw.blockIndex),
     tokensInBlock: canCompare ? num(raw.tokensInBlock) : 0,
+    tasksInBlock: canCompare ? num(raw.tasksInBlock) : 0,
     switches: num(raw.switches),
     lastSwitchAt: typeof raw.lastSwitchAt === "number" ? raw.lastSwitchAt : null,
+    experimentStartedAt: typeof raw.experimentStartedAt === "number" ? raw.experimentStartedAt : now,
     createdAt: typeof raw.createdAt === "number" ? raw.createdAt : now,
     updatedAt: now,
   }
@@ -199,33 +256,45 @@ export function normalizeState(raw, config, now = 0) {
 export function addBlockTokens(state, config, tokens, now = 0) {
   if (!config.testedPlugins.length) return { ...state, tokensInBlock: 0, updatedAt: now }
   const add = Math.max(0, Math.floor(Number(tokens) || 0))
-  return { ...state, tokensInBlock: state.tokensInBlock + add, updatedAt: now }
+  return { ...state, tokensInBlock: (Number(state.tokensInBlock) || 0) + add, updatedAt: now }
 }
 
-/** Пора ли переключить плечо перед созданием новой корневой сессии. */
+/** Завершённые корневые задачи прибавляются к счётчику блока. */
+export function addBlockTasks(state, config, count = 1, now = 0) {
+  if (!config.testedPlugins.length) return { ...state, tasksInBlock: 0, updatedAt: now }
+  const add = Math.max(0, Math.floor(Number(count) || 0))
+  return { ...state, tasksInBlock: (Number(state.tasksInBlock) || 0) + add, updatedAt: now }
+}
+
+/** Пора ли переключить плечо перед созданием новой корневой сессии: порог токенов ИЛИ порог задач. */
 export function needsRotation(state, config) {
-  return config.testedPlugins.length > 0 && state.tokensInBlock >= config.blockTokens
+  if (!config.testedPlugins.length) return false
+  if ((Number(state.tokensInBlock) || 0) >= config.blockTokens) return true
+  const blockTasks = Number(config.blockTasks) || 0
+  return blockTasks > 0 && (Number(state.tasksInBlock) || 0) >= blockTasks
 }
 
 /**
- * Переключает плечо для НОВОЙ корневой сессии и обнуляет счётчик блока.
+ * Переключает плечо для НОВОЙ корневой сессии и обнуляет счётчики блока.
  * Без тестовых плагинов не переключает.
  */
 export function rotateArm(state, config, now = 0) {
+  const tasksInBlock = Number(state.tasksInBlock) || 0
   if (!config.testedPlugins.length) {
-    return { state: { ...state, arm: "A", tokensInBlock: 0, updatedAt: now }, switched: false, from: state.arm, to: "A", tokensSpent: 0 }
+    return { state: { ...state, arm: "A", tokensInBlock: 0, tasksInBlock: 0, updatedAt: now }, switched: false, from: state.arm, to: "A", tokensSpent: 0, tasksSpent: 0 }
   }
-  if (state.tokensInBlock < config.blockTokens) {
-    return { state: { ...state, updatedAt: now }, switched: false, from: state.arm, to: state.arm, tokensSpent: state.tokensInBlock }
+  if (!needsRotation(state, config)) {
+    return { state: { ...state, updatedAt: now }, switched: false, from: state.arm, to: state.arm, tokensSpent: state.tokensInBlock, tasksSpent: tasksInBlock }
   }
   const from = state.arm
   const to = otherArm(from)
   return {
-    state: { ...state, arm: to, blockIndex: state.blockIndex + 1, tokensInBlock: 0, switches: state.switches + 1, lastSwitchAt: now, updatedAt: now },
+    state: { ...state, arm: to, blockIndex: state.blockIndex + 1, tokensInBlock: 0, tasksInBlock: 0, switches: state.switches + 1, lastSwitchAt: now, updatedAt: now },
     switched: true,
     from,
     to,
     tokensSpent: state.tokensInBlock,
+    tasksSpent: tasksInBlock,
   }
 }
 
@@ -272,7 +341,7 @@ export function modelLabel(m) {
   return `${p}/${id}${m.variant ? "#" + m.variant : ""}`
 }
 
-export function makePromptPreview(text, maxChars = 60) {
+export function makePromptPreview(text, maxChars = 0) {
   const n = Math.max(0, Math.floor(Number(maxChars) || 0))
   if (!n) return ""
   const clean = String(text ?? "").replace(/\s+/g, " ").trim()
@@ -345,13 +414,16 @@ function ensureRoot(runtime, id, ev) {
       directory: ev && ev.directory ? ev.directory : null,
       title: null,
       arm: ev && ev.arm === "B" ? "B" : "A",
+      experimentId: ev && ev.experimentId !== undefined ? ev.experimentId : null,
       inferred: true,
       startedAt: num(ev && ev.t),
       endedAt: null,
       final: false,
+      parallel: !!(ev && ev.parallel),
       agent: null,
       model: null,
       armMismatch: false,
+      armCheck: null,
       activeTested: null,
       tasks: [],
       openTask: -1,
@@ -394,13 +466,16 @@ export function applyEvent(runtime, ev) {
           directory: ev.directory ?? null,
           title: ev.title ?? null,
           arm: ev.arm === "B" ? "B" : "A",
+          experimentId: ev.experimentId !== undefined ? ev.experimentId : null,
           inferred: false,
           startedAt: t,
           endedAt: null,
           final: false,
+          parallel: !!ev.parallel,
           agent: ev.agent ?? null,
           model: ev.model ?? null,
           armMismatch: !!ev.armMismatch,
+          armCheck: typeof ev.armCheck === "string" ? ev.armCheck : ev.armMismatch ? "mismatch" : null,
           activeTested: Array.isArray(ev.activeTested) ? ev.activeTested : null,
           tasks: [],
           openTask: -1,
@@ -415,7 +490,14 @@ export function applyEvent(runtime, ev) {
         if (typeof ev.armMismatch === "boolean") s.armMismatch = ev.armMismatch
         if (Array.isArray(ev.activeTested)) s.activeTested = ev.activeTested
         if (ev.arm === "A" || ev.arm === "B") s.arm = ev.arm
+        if (ev.experimentId !== undefined && s.experimentId === null) s.experimentId = ev.experimentId
+        if (typeof ev.parallel === "boolean") s.parallel = ev.parallel
       }
+      return runtime
+    }
+    case "session.parallel": {
+      const s = runtime.sessions[ev.sessionID]
+      if (s) s.parallel = true
       return runtime
     }
     case "prompt": {
@@ -430,12 +512,14 @@ export function applyEvent(runtime, ev) {
         sessionID: id,
         rootID: id,
         arm: s.arm,
+        experimentId: s.experimentId !== null ? s.experimentId : ev.experimentId !== undefined ? ev.experimentId : null,
         promptPreview: typeof ev.preview === "string" ? ev.preview : "",
         promptChars: num(ev.chars),
         startedAt: t,
         endedAt: null,
         model: s.model ?? null,
         agent: s.agent ?? null,
+        quality: null,
         ...zeroCounters(),
         latencyMs: 0,
         subTokens: 0,
@@ -443,6 +527,22 @@ export function applyEvent(runtime, ev) {
       }
       s.tasks.push(task)
       s.openTask = s.tasks.length - 1
+      return runtime
+    }
+    case "rate": {
+      const taskID = ev.taskID
+      const rating = normalizeRating(ev.rating)
+      if (typeof taskID !== "string" || rating === null) return runtime
+      for (const sid of runtime.order) {
+        const s = runtime.sessions[sid]
+        if (!s) continue
+        const task = s.tasks.find((x) => x.id === taskID)
+        if (task) {
+          task.quality = rating
+          task.ratedAt = t
+          break
+        }
+      }
       return runtime
     }
     case "step": {
@@ -514,6 +614,8 @@ export function applyEvent(runtime, ev) {
       if (!s) return runtime
       if (typeof ev.armMismatch === "boolean") s.armMismatch = ev.armMismatch
       if (Array.isArray(ev.activeTested)) s.activeTested = ev.activeTested
+      if (typeof ev.armCheck === "string") s.armCheck = ev.armCheck
+      else if (typeof ev.armMismatch === "boolean") s.armCheck = ev.armMismatch ? "mismatch" : "ok"
       return runtime
     }
     case "session.final": {
@@ -545,6 +647,7 @@ function sessionRow(s) {
   return {
     sessionID: s.sessionID,
     arm: s.arm,
+    experimentId: s.experimentId ?? null,
     title: s.title,
     directory: s.directory,
     agent: s.agent,
@@ -569,6 +672,8 @@ function sessionRow(s) {
     toolErrors: s.toolErrors,
     compactions: s.compactions,
     armMismatch: s.armMismatch,
+    armCheck: s.armCheck ?? (s.armMismatch ? "mismatch" : null),
+    parallel: !!s.parallel,
     activeTested: s.activeTested,
     tasks: s.tasks.length,
   }
@@ -579,6 +684,7 @@ function taskRow(s, task) {
     id: task.id,
     sessionID: task.sessionID,
     arm: task.arm,
+    experimentId: task.experimentId !== undefined && task.experimentId !== null ? task.experimentId : s.experimentId ?? null,
     model: task.model,
     agent: task.agent,
     startedAt: task.startedAt,
@@ -593,6 +699,7 @@ function taskRow(s, task) {
     cacheRead: task.cacheRead,
     cacheWrite: task.cacheWrite,
     totalTokens: sumTokens(task),
+    freshTokens: (task.input || 0) + (task.output || 0) + (task.reasoning || 0),
     cost: task.cost,
     subTokens: task.subTokens,
     latencyMs: task.latencyMs,
@@ -602,6 +709,11 @@ function taskRow(s, task) {
     toolErrors: task.toolErrors,
     compactions: task.compactions,
     errorSteps: task.errorSteps,
+    quality: task.quality ?? null,
+    ratedAt: task.ratedAt ?? null,
+    armCheck: s.armCheck ?? (s.armMismatch ? "mismatch" : null),
+    armMismatch: !!s.armMismatch,
+    parallel: !!s.parallel,
     sessionTitle: s.title,
     directory: s.directory,
   }
@@ -643,6 +755,28 @@ export function allSessionRows(runtime) {
   return rows
 }
 
+/** Последняя завершённая задача (при необходимости — только из указанного эксперимента). */
+export function latestFinalizedTask(runtime, experimentId) {
+  const tasks = finalizedTasks(runtime)
+  let best = null
+  for (const t of tasks) {
+    if (experimentId !== undefined && (t.experimentId ?? null) !== (experimentId ?? null)) continue
+    if (!best || t.startedAt >= best.startedAt) best = t
+  }
+  return best
+}
+
+/** Найти задачу по id (для события rate). */
+export function findTask(runtime, taskID) {
+  for (const sid of runtime.order) {
+    const s = runtime.sessions[sid]
+    if (!s) continue
+    const task = s.tasks.find((x) => x.id === taskID)
+    if (task) return taskRow(s, task)
+  }
+  return null
+}
+
 // ---------------------------------------------------------------- report
 
 function median(values) {
@@ -660,6 +794,10 @@ function avgBy(rows, key) {
   return rows.length ? sumBy(rows, key) / rows.length : 0
 }
 
+function modelOf(task) {
+  return task.model || "—"
+}
+
 export function summarizeArm(tasks, sessions, arm) {
   const ts = tasks.filter((t) => t.arm === arm)
   const sessionIDs = new Set(ts.map((t) => t.sessionID))
@@ -667,13 +805,18 @@ export function summarizeArm(tasks, sessions, arm) {
   const totalCached = sumBy(ts, "cacheRead")
   const steps = sumBy(ts, "steps")
   const totalTokens = sumBy(ts, "totalTokens")
+  const ratedTasks = ts.filter((t) => t.quality !== null && t.quality !== undefined)
+  const numericRated = ratedTasks.filter((t) => typeof t.quality === "number")
   return {
     arm,
     tasks: ts.length,
     sessions: sessionIDs.size,
     totalTokens,
+    freshTokens: sumBy(ts, "freshTokens"),
     medianTokensPerTask: median(ts.map((t) => t.totalTokens)),
     avgTokensPerTask: avgBy(ts, "totalTokens"),
+    avgFreshPerTask: avgBy(ts, "freshTokens"),
+    medianFreshPerTask: median(ts.map((t) => t.freshTokens)),
     avgInput: avgBy(ts, "input"),
     avgCacheRead: avgBy(ts, "cacheRead"),
     avgCacheWrite: avgBy(ts, "cacheWrite"),
@@ -694,6 +837,11 @@ export function summarizeArm(tasks, sessions, arm) {
     avgStepLatencyMs: avgBy(ts, "stepLatencyMs"),
     auxTokens: (sessions || []).filter((s) => s.arm === arm).reduce((a, s) => a + (s.auxTokens || 0), 0),
     totalCost: sumBy(ts, "cost"),
+    avgCost: avgBy(ts, "cost"),
+    rated: ratedTasks.length,
+    good: ratedTasks.filter((t) => t.quality === "good").length,
+    bad: ratedTasks.filter((t) => t.quality === "bad").length,
+    avgQuality: numericRated.length ? numericRated.reduce((a, t) => a + t.quality, 0) / numericRated.length : 0,
     models: [...new Set(ts.map((t) => t.model).filter(Boolean))],
   }
 }
@@ -701,6 +849,8 @@ export function summarizeArm(tasks, sessions, arm) {
 export const DELTA_ROWS = [
   { key: "avgTokensPerTask", label: "Токенов на задачу (среднее)", kind: "num" },
   { key: "medianTokensPerTask", label: "Токенов на задачу (медиана)", kind: "num" },
+  { key: "avgFreshPerTask", label: "Свежие токены (input+output+reasoning) на задачу", kind: "num" },
+  { key: "medianFreshPerTask", label: "Свежие токены на задачу (медиана)", kind: "num" },
   { key: "avgInput", label: "Входные токены (без кэша), среднее", kind: "num" },
   { key: "avgCacheRead", label: "Токены из кэша, среднее", kind: "num" },
   { key: "avgCacheWrite", label: "Запись в кэш, среднее", kind: "num" },
@@ -765,63 +915,158 @@ function isoLocal(ms) {
   }
 }
 
+function qualityText(q) {
+  if (q === "good") return "good"
+  if (q === "bad") return "bad"
+  if (typeof q === "number") return String(q)
+  return "—"
+}
+
 export const AI_ANALYSIS_PROMPT = [
   "Ты — аналитик A/B-эксперимента над инструментом разработки OpenCode.",
-  "В сообщении — отчёт «AB Lab». Плечо A — работа без плагинов оптимизации, плечо B — с ними.",
+  "В сообщении — отчёт «AB Lab». Плечо A — стандартная работа без проверяемых плагинов оптимизации, плечо B — стандартная работа с ними.",
   "Проанализируй цифры и ответь по пунктам:",
-  "1. Хватает ли данных для вывода (сколько задач в каждом плече, есть ли предупреждения)?",
-  "2. Где B лучше или хуже A: токены на задачу (среднее и медиана), входные/выходные токены, доля кэша, токенов на шаг, шаги, вывод инструментов, ошибки, компакции, время?",
-  "3. Какие искажения могли повлиять: разная сложность и длина задач, разные модели, малое число замеров, несовпадение плеча с плагинами, субагенты?",
-  "4. Вывод: оставить плагин, убрать или продолжить сбор? Уверенность: низкая / средняя / высокая.",
-  "5. Что изменить в эксперименте: сколько ещё задач набрать, какие метрики или условия добавить?",
-  "Опирайся только на цифры отчёта. Если данных мало — прямо скажи «недостаточно данных» и не выдумывай результат.",
+  "1. Хватает ли данных для вывода (уровень готовности, сколько задач в каждом плече, какие задачи исключены и почему, есть ли предупреждения)?",
+  "2. Где B лучше или хуже A: токены на задачу (среднее и медиана), свежие токены (input+output+reasoning) отдельно от кэша (cache.read/cache.write), доля кэша, токенов на шаг, шаги, вывод инструментов, ошибки, компакции, время? Учитывай разбивку по моделям.",
+  "3. Какие искажения могли повлиять: разная сложность и длина задач, разные модели, малое число замеров, несовпадение плеча с плагинами, параллельные сессии, субагенты?",
+  "4. Что известно о качестве результата задач (оценки good/bad/1–5)? Если оценки не собраны или их мало — прямо скажи, что качество не оценено, и не делай вывод только по экономии токенов.",
+  "5. Вывод: оставить плагин, убрать или продолжить сбор? Уверенность: низкая / средняя / высокая.",
+  "6. Что изменить в эксперименте: сколько ещё задач набрать, какие метрики или условия добавить?",
+  "Опирайся только на цифры отчёта. Если данных мало — прямо скажи «недостаточно данных» и не выдумывай результат. Экономия токенов сама по себе не доказывает пользу или вред плагина.",
 ].join("\n")
 
-export function buildReport({ config, state, runtime, generatedAt = Date.now(), projectDir = "", version = VERSION, toggle = null, configError = null }) {
-  const tasks = finalizedTasks(runtime)
-  const sessions = allSessionRows(runtime)
-  const A = summarizeArm(tasks, sessions, "A")
-  const B = summarizeArm(tasks, sessions, "B")
-  const warnings = []
+/** Уровень готовности данных по числу сопоставимых задач в каждом плече (ориентир, не статистика). */
+export function readinessFor(tasksA, tasksB) {
+  const min = Math.min(Number(tasksA) || 0, Number(tasksB) || 0)
+  let tier = READINESS_TIERS[0]
+  for (const t of READINESS_TIERS) if (min >= t.minTasksPerArm) tier = t
+  const nextTier = READINESS_TIERS.find((t) => t.minTasksPerArm > min) || null
+  return {
+    level: tier.level,
+    label: tier.label,
+    tasksA: Number(tasksA) || 0,
+    tasksB: Number(tasksB) || 0,
+    minTasksPerArm: min,
+    nextLevelAt: nextTier ? nextTier.minTasksPerArm : null,
+    nextLabel: nextTier ? nextTier.label : null,
+    note: "Ориентиры по числу задач, а не статистическая значимость. Экономия ресурсов ≠ качество результата.",
+  }
+}
 
+export function buildReport({ config, state, runtime, generatedAt = Date.now(), projectDir = "", version = VERSION, toggle = null, configError = null }) {
+  const experimentId = state && state.experimentId !== undefined ? state.experimentId : experimentIdFor(config)
+  const allTasks = finalizedTasks(runtime)
+  const sessions = allSessionRows(runtime)
+  const expTasks = allTasks.filter((t) => (t.experimentId ?? null) === (experimentId ?? null))
+  const otherExperimentCount = allTasks.length - expTasks.length
+  const requireCheck = config.testedPlugins.length > 0
+  const excluded = { mismatch: [], unknown: [], parallel: [], otherExperiment: otherExperimentCount }
+  const cleanAll = []
+  for (const t of expTasks) {
+    if (t.parallel) {
+      excluded.parallel.push(t)
+      continue
+    }
+    if (requireCheck && t.armCheck !== "ok") {
+      if (t.armCheck === "mismatch") excluded.mismatch.push(t)
+      else excluded.unknown.push(t)
+      continue
+    }
+    cleanAll.push(t)
+  }
+  const cleanModels = [...new Set(cleanAll.map(modelOf))]
+  let comparableModels
+  if (requireCheck) {
+    const modelsA = new Set(cleanAll.filter((t) => t.arm === "A").map(modelOf))
+    const modelsB = new Set(cleanAll.filter((t) => t.arm === "B").map(modelOf))
+    comparableModels = cleanModels.filter((m) => modelsA.has(m) && modelsB.has(m))
+  } else {
+    comparableModels = [...new Set(cleanAll.filter((t) => t.arm === "A").map(modelOf))]
+  }
+  const headlineClean = cleanAll.filter((t) => comparableModels.includes(modelOf(t)))
+  const sessionsFor = (taskList) => {
+    const ids = new Set(taskList.map((t) => t.sessionID))
+    return sessions.filter((s) => ids.has(s.sessionID))
+  }
+  const summarize = (taskList, arm) => summarizeArm(taskList, sessionsFor(taskList), arm)
+  const A = summarize(headlineClean, "A")
+  const B = summarize(headlineClean, "B")
+
+  const models = cleanModels.map((model) => {
+    const sub = cleanAll.filter((t) => modelOf(t) === model)
+    const sa = summarize(sub, "A")
+    const sb = summarize(sub, "B")
+    return {
+      model,
+      tasksA: sa.tasks,
+      tasksB: sb.tasks,
+      avgTokensPerTaskA: sa.avgTokensPerTask,
+      avgTokensPerTaskB: sb.avgTokensPerTask,
+      avgFreshPerTaskA: sa.avgFreshPerTask,
+      avgFreshPerTaskB: sb.avgFreshPerTask,
+      deltaTokensPerTask: fmtDelta(sa.avgTokensPerTask, sb.avgTokensPerTask, "num"),
+      deltaFreshPerTask: fmtDelta(sa.avgFreshPerTask, sb.avgFreshPerTask, "num"),
+    }
+  })
+
+  const readiness = readinessFor(A.tasks, B.tasks)
+  const qualityRated = A.rated + B.rated
+  const qualityNote = qualityRated > 0 ? "Оценено задач: A=" + A.rated + ", B=" + B.rated + ". Оценка субъективная (good/bad/1–5)." : "Качество выполнения задач не оценено."
+  const modelsInExperiment = [...new Set(expTasks.map(modelOf))]
+
+  const warnings = []
   if (!config.testedPlugins.length) warnings.push("Тестовые плагины не заданы (`testedPlugins` пуст): переключение плеч выключено, собирается только базовый замер (плечо A).")
+  if (config.paused) warnings.push("Измерения приостановлены (`paused: true`): новые события не записываются, плечо и проектный конфиг не меняются.")
   if (config.testedPlugins.length && toggle) {
     if (toggle.status === "foreign") warnings.push(`Файл \`${toggle.file}\` уже существует и создан не AB Lab — плагин его не трогает. Переключение плеч не работает (только наблюдение). Уберите этот файл или укажите другой проект.`)
     if (toggle.status === "disabled") warnings.push("`manageProjectConfig: false` — автоматическое переключение проектного конфига выключено.")
     if (toggle.status === "error") warnings.push(`Не удалось проверить/записать проектный конфиг: ${toggle.message || "ошибка"}`)
   }
   if (configError) warnings.push(`Ошибка чтения \`.opencode/ab-lab.jsonc\`: ${configError}. Использованы настройки по умолчанию.`)
-  if (A.tasks < 3 || B.tasks < 3) warnings.push(`Мало данных: задач A=${A.tasks}, B=${B.tasks}. Для предварительного вывода нужно хотя бы по 3 задачи на плечо, надёжнее — по 10+.`)
-  const badSessions = sessions.filter((s) => s.armMismatch)
-  if (badSessions.length) warnings.push(`Несовпадение плеча и фактически загруженных плагинов в ${badSessions.length} сессиях: ${badSessions.slice(0, 5).map((s) => `${s.sessionID} (плечо ${s.arm})`).join(", ")}. Проверьте, что тестовые плагины не установлены глобально и конфиг успел перезагрузиться.`)
-  const allModels = [...new Set(tasks.map((t) => t.model).filter(Boolean))]
-  if (allModels.length > 1) warnings.push(`В замерах участвовали разные модели: ${allModels.join(", ")}. Сравнение плеч может быть искажено.`)
-  if (config.testedPlugins.length && A.tasks >= 3 && B.tasks >= 3) {
-    const onlyA = A.models.filter((m) => !B.models.includes(m))
-    const onlyB = B.models.filter((m) => !A.models.includes(m))
-    if (onlyA.length || onlyB.length) warnings.push("Наборы моделей в плечах различаются — учитывайте это при анализе.")
+  if (readiness.level === "insufficient") {
+    warnings.push(`Мало данных: сопоставимых задач A=${A.tasks}, B=${B.tasks}. Для первых наблюдений нужно хотя бы по 3 задачи на плечо, для предварительного сравнения — 10+, для расширенной выборки — 30+.`)
   }
+  if (excluded.mismatch.length) {
+    const sids = [...new Set(excluded.mismatch.map((t) => t.sessionID))]
+    warnings.push(`Несовпадение плеча и фактически загруженных плагинов: ${excluded.mismatch.length} задач исключено из сравнения (сессии: ${sids.slice(0, 5).join(", ")}${sids.length > 5 ? "…" : ""}). Проверьте, что тестовые плагины не установлены глобально и конфиг успел перезагрузиться.`)
+  }
+  if (excluded.unknown.length) warnings.push(`Не удалось проверить фактические плагины (ctx.plugin.list) в ${excluded.unknown.length} задачах — они исключены из сравнения.`)
+  if (excluded.parallel.length) warnings.push(`Параллельные корневые сессии: ${excluded.parallel.length} задач исключено из сравнения (плечи могли смешаться).`)
+  if (otherExperimentCount > 0) warnings.push(`Задачи других экспериментов (${otherExperimentCount}) не входят в сравнение: изменился набор или версии проверяемых плагинов.`)
+  if (modelsInExperiment.length > 1) warnings.push(`В замерах участвовали разные модели: ${modelsInExperiment.join(", ")}. Сводка B−A считается только по моделям, представленным в обоих плечах (${comparableModels.length ? comparableModels.join(", ") : "—"}); подробности — в разбивке по моделям.`)
+  const cleanOnlyA = [...new Set(cleanAll.filter((t) => t.arm === "A").map(modelOf))].filter((m) => !cleanAll.some((t) => t.arm === "B" && modelOf(t) === m))
+  const cleanOnlyB = [...new Set(cleanAll.filter((t) => t.arm === "B").map(modelOf))].filter((m) => !cleanAll.some((t) => t.arm === "A" && modelOf(t) === m))
+  if (requireCheck && (cleanOnlyA.length || cleanOnlyB.length)) warnings.push("Наборы моделей в плечах различаются — учитывайте это при анализе.")
+  if (cleanAll.length > 0 && qualityRated === 0) warnings.push("Качество выполнения задач не оценено: оцените результат задач командой `/ab-rate good|bad|1-5` или в панели AB Lab.")
 
   const lines = []
   lines.push(`# AB Lab — отчёт A/B замера (opencode-ab-lab v${version})`)
   lines.push("")
   lines.push(`- Сформирован: ${isoLocal(generatedAt)}`)
   lines.push(`- Проект: \`${projectDir || "—"}\``)
-  lines.push(`- Модели в замерах: ${allModels.length ? allModels.join(", ") : "пока нет данных"}`)
-  lines.push(`- Плечо A: без тестовых плагинов (базовый замер)`)
-  lines.push(`- Плечо B: с тестовыми плагинами${config.testedPlugins.length ? ": " + config.testedPlugins.map((p) => `\`${p}\``).join(", ") : " (не заданы)"}`)
-  lines.push(`- Блок переключения: ${fmtInt(config.blockTokens)} токенов (сумма input + output + reasoning + cache read + cache write за корневую сессию с субагентами); переключение — на границе сессии`)
-  lines.push(`- Состояние: следующее плечо **${state.arm}**, блок №${state.blockIndex + 1}, накоплено ${fmtInt(state.tokensInBlock)} / ${fmtInt(config.blockTokens)} токенов, переключений: ${state.switches}`)
+  lines.push(`- Эксперимент: ${experimentId ? `\`${experimentId}\`` : "— (наблюдение, без проверяемых плагинов)"}${config.testedPlugins.length ? " · плагины B: " + config.testedPlugins.map((p) => `\`${p}\``).join(", ") : ""}`)
+  lines.push(`- Время всех замеров: ${expTasks.length} задач (в сравнении ${A.tasks + B.tasks}, исключено ${excluded.mismatch.length + excluded.unknown.length + excluded.parallel.length + otherExperimentCount})`)
+  lines.push(`- Модели в замерах: ${modelsInExperiment.length ? modelsInExperiment.join(", ") : "пока нет данных"}`)
+  lines.push(`- Плечо A: стандартная работа, без проверяемых плагинов (базовый замер)`)
+  lines.push(`- Плечо B: стандартная работа + проверяемые плагины${config.testedPlugins.length ? ": " + config.testedPlugins.map((p) => `\`${p}\``).join(", ") : " (не заданы)"}`)
+  lines.push(`- Блок переключения: ${fmtInt(config.blockTokens)} токенов ИЛИ ${config.blockTasks > 0 ? fmtInt(config.blockTasks) + " задач" : "— (порог задач выключен)"} (токены: input + output + reasoning + cache read + cache write за корневую сессию с субагентами; переключение — на границе новой корневой сессии)`)
+  lines.push(`- Состояние: следующее плечо **${state.arm}**, блок №${state.blockIndex + 1}, накоплено ${fmtInt(state.tokensInBlock)} / ${fmtInt(config.blockTokens)} токенов и ${fmtInt(state.tasksInBlock || 0)} / ${config.blockTasks > 0 ? fmtInt(config.blockTasks) : "∞"} задач, переключений: ${state.switches}`)
+  lines.push(`- Готовность данных: **${readiness.label}** (сопоставимых задач A=${A.tasks}, B=${B.tasks}; ориентир по числу задач, не статистическая значимость)`)
+  if (config.paused) lines.push("- Измерения: **пауза** (`paused: true`)")
+  if (config.enabled === false) lines.push("- Сбор: **остановлен** (`enabled: false`)")
   if (toggle && toggle.status) lines.push(`- Переключатель проектного конфига: ${toggle.status}${toggle.file ? ` (\`${toggle.file}\`)` : ""}`)
   lines.push("")
-  lines.push("## 1. Предупреждения")
+  lines.push("## 1. Предупреждения и ограничения")
   lines.push("")
   if (warnings.length) for (const w of warnings) lines.push(`- ${w}`)
   else lines.push("- Нет.")
+  if (cleanAll.length > 0) lines.push(`- Качество результата: ${qualityNote}`)
   lines.push("")
-  lines.push("## 2. Сводка по плечам (на одну задачу = один запрос пользователя)")
+  lines.push("## 2. Сводка по плечам (сопоставимые модели; на одну задачу = один запрос пользователя)")
   lines.push("")
-  lines.push("| Метрика | A: без оптимизации | B: с оптимизацией | Разница B−A |")
+  lines.push(`Готовность данных: **${readiness.label}**. Сравниваются только чистые задачи текущего эксперимента: без несовпадения плеча, без параллельных сессий, модели, представленные в обоих плечах.`)
+  lines.push("")
+  lines.push("| Метрика | A: стандартная работа | B: с оптимизацией | Разница B−A |")
   lines.push("|---|---:|---:|---:|")
   lines.push(`| Задач / сессий | ${A.tasks} / ${A.sessions} | ${B.tasks} / ${B.sessions} | — |`)
   lines.push(`| Суммарно токенов | ${fmtInt(A.totalTokens)} | ${fmtInt(B.totalTokens)} | ${fmtDelta(A.totalTokens, B.totalTokens, "num")} |`)
@@ -829,25 +1074,44 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
     lines.push(`| ${row.label} | ${fmtMetric(A[row.key], row.kind)} | ${fmtMetric(B[row.key], row.kind)} | ${fmtDelta(A[row.key], B[row.key], row.kind)} |`)
   }
   lines.push(`| Aux-токены (заголовок/компакция), сумма | ${fmtInt(A.auxTokens)} | ${fmtInt(B.auxTokens)} | ${fmtDelta(A.auxTokens, B.auxTokens, "num")} |`)
+  lines.push(`| Оценено задач (good / bad) | ${A.rated} (${A.good} / ${A.bad}) | ${B.rated} (${B.good} / ${B.bad}) | — |`)
+  lines.push(`| Средняя оценка (1–5) | ${A.avgQuality ? fmtDec(A.avgQuality, 2) : "—"} | ${B.avgQuality ? fmtDec(B.avgQuality, 2) : "—"} | ${A.avgQuality && B.avgQuality ? fmtDelta(A.avgQuality, B.avgQuality, "num") : "—"} |`)
   lines.push("")
-  lines.push("## 3. Задачи по порядку")
+  lines.push("## 3. По моделям")
   lines.push("")
-  if (!tasks.length) {
+  if (!models.length) {
+    lines.push("Сопоставимых задач пока нет.")
+  } else {
+    lines.push("| Модель | Задач A | Задач B | Токенов/задачу A | Токенов/задачу B | B−A (токены) | Свежие/задачу A | Свежие/задачу B | B−A (свежие) |")
+    lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for (const m of models) {
+      lines.push(`| ${sanitizeCell(m.model, 40)} | ${m.tasksA} | ${m.tasksB} | ${fmtInt(m.avgTokensPerTaskA)} | ${fmtInt(m.avgTokensPerTaskB)} | ${m.deltaTokensPerTask} | ${fmtInt(m.avgFreshPerTaskA)} | ${fmtInt(m.avgFreshPerTaskB)} | ${m.deltaFreshPerTask} |`)
+    }
+    lines.push("")
+    lines.push("Сводка B−A в разделе 2 считается только по моделям, которые есть в обоих плечах. Задачи на других моделях видны здесь и не смешиваются с основной сводкой.")
+  }
+  lines.push("")
+  lines.push("## 4. Задачи по порядку (текущий эксперимент)")
+  lines.push("")
+  if (!expTasks.length) {
     lines.push("Завершённых задач пока нет.")
   } else {
-    lines.push("| # | Время | Плечо | Модель | Шаги | Токены | Кэш, % | Инстр. вывод, симв. | Ошибки | Время, с | Запрос (кратко) |")
-    lines.push("|---:|---|:---:|---|---:|---:|---:|---:|---:|---:|---|")
-    tasks.forEach((t, i) => {
+    lines.push("| # | Время | Плечо | Модель | Шаги | Токены | Свежие | Кэш, % | Инстр. вывод, симв. | Ошибки | Время, с | Качество | Запрос (кратко) |")
+    lines.push("|---:|---|:---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+    expTasks.forEach((t, i) => {
       const cachePct = t.input + t.cacheRead > 0 ? (t.cacheRead / (t.input + t.cacheRead)) * 100 : 0
       const errors = (t.toolErrors || 0) + (t.errorSteps || 0)
-      const flag = t.arm === "B" ? "B" : "A"
+      let flag = t.arm === "B" ? "B" : "A"
+      if (t.parallel) flag += " ∥парал."
+      if (t.armCheck === "mismatch") flag += " ⚠плечо"
+      if (t.armCheck !== "ok" && t.armCheck !== "mismatch" && requireCheck) flag += " ?плечо"
       lines.push(
-        `| ${i + 1} | ${isoLocal(t.startedAt)} | ${flag}${t.arm === "B" ? "" : ""} | ${sanitizeCell(t.model || "—", 32)} | ${t.steps}${t.subSteps ? ` + ${t.subSteps}суб.` : ""} | ${fmtInt(t.totalTokens)} | ${fmtDec(cachePct, 1)} | ${fmtInt(t.toolOutputChars)} | ${errors} | ${fmtDec((t.latencyMs || 0) / 1000, 1)} | ${sanitizeCell(t.promptPreview || "—", 60)} |`,
+        `| ${i + 1} | ${isoLocal(t.startedAt)} | ${flag} | ${sanitizeCell(t.model || "—", 32)} | ${t.steps}${t.subSteps ? ` + ${t.subSteps}суб.` : ""} | ${fmtInt(t.totalTokens)} | ${fmtInt(t.freshTokens)} | ${fmtDec(cachePct, 1)} | ${fmtInt(t.toolOutputChars)} | ${errors} | ${fmtDec((t.latencyMs || 0) / 1000, 1)} | ${qualityText(t.quality)} | ${sanitizeCell(t.promptPreview || "—", 60)} |`,
       )
     })
   }
   lines.push("")
-  lines.push("## 4. Запрос для ИИ-анализа")
+  lines.push("## 5. Запрос для ИИ-анализа")
   lines.push("")
   lines.push("Скопируй этот отчёт целиком (или файл `report.md`) и отправь ИИ вместе с текстом ниже:")
   lines.push("")
@@ -862,16 +1126,33 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
   const summary = {
     tool: "opencode-ab-lab",
     version,
+    dataVersion: DATA_VERSION,
+    rpcVersion: RPC_VERSION,
     generatedAt,
     projectDir,
+    experimentId,
     config: { ...config },
-    state: { arm: state.arm, blockIndex: state.blockIndex, tokensInBlock: state.tokensInBlock, switches: state.switches },
+    state: { arm: state.arm, blockIndex: state.blockIndex, tokensInBlock: state.tokensInBlock, tasksInBlock: state.tasksInBlock || 0, switches: state.switches },
     toggle,
     arms: { A, B },
     delta,
+    readiness,
+    models,
+    quality: {
+      note: qualityNote,
+      A: { rated: A.rated, good: A.good, bad: A.bad, avgScore: A.avgQuality },
+      B: { rated: B.rated, good: B.good, bad: B.bad, avgScore: B.avgQuality },
+    },
     warnings,
-    verdict: A.tasks >= 3 && B.tasks >= 3 ? "данных достаточно для предварительного вывода; окончательный вывод — после ИИ-анализа" : "недостаточно данных для вывода",
-    tasksIncluded: tasks.length,
+    verdict: readiness.level === "insufficient" ? "недостаточно данных для вывода" : "данных достаточно для предварительного вывода; окончательный вывод — после ИИ-анализа",
+    tasksIncluded: A.tasks + B.tasks,
+    tasksExcluded: {
+      mismatch: excluded.mismatch.length,
+      unknown: excluded.unknown.length,
+      parallel: excluded.parallel.length,
+      otherExperiment: otherExperimentCount,
+    },
+    tasksTotalInExperiment: expTasks.length,
     sessionsIncluded: sessions.length,
   }
   return { markdown, summary }

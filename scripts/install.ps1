@@ -49,6 +49,9 @@ if (Test-Path -LiteralPath $dest) {
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 
 Copy-Item -LiteralPath (Join-Path $root 'src') -Destination (Join-Path $dest 'src') -Recurse -Force
+if (Test-Path -LiteralPath (Join-Path $root 'gui')) {
+    Copy-Item -LiteralPath (Join-Path $root 'gui') -Destination (Join-Path $dest 'gui') -Recurse -Force
+}
 if (Test-Path -LiteralPath (Join-Path $root 'examples')) {
     Copy-Item -LiteralPath (Join-Path $root 'examples') -Destination (Join-Path $dest 'examples') -Recurse -Force
 }

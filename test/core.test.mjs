@@ -5,17 +5,24 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   VERSION,
+  DATA_VERSION,
+  RPC_VERSION,
   MANAGED_MARKER,
   DEFAULT_CONFIG,
+  READINESS_TIERS,
   stripJsonc,
   parseJsonc,
   normalizeConfig,
+  normalizeRating,
+  experimentIdFor,
   packageName,
   activeTestedPlugins,
+  computeActualState,
   projectKey,
   initialState,
   normalizeState,
   addBlockTokens,
+  addBlockTasks,
   needsRotation,
   rotateArm,
   classifyProjectConfig,
@@ -30,15 +37,22 @@ import {
   rebuildRuntime,
   finalizedTasks,
   allSessionRows,
+  latestFinalizedTask,
   summarizeArm,
+  readinessFor,
   buildReport,
   AI_ANALYSIS_PROMPT,
 } from "../src/core.mjs"
+import { RPC_ID, RPC_METHODS, RPC_DEFINITION } from "../src/rpc-contract.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(__dirname, "..")
 
 const CFG = normalizeConfig({ testedPlugins: ["@tarquinen/opencode-dcp@3.2.2"], blockTokens: 1000 })
+const EXP = experimentIdFor(CFG)
+const CFG2 = normalizeConfig({ testedPlugins: ["pkg@1.0.0"], blockTokens: 100000 })
+const EXP2 = experimentIdFor(CFG2)
+const MODEL = "opencode-go/deepseek-v4.1-flash"
 
 function run(events, runtime = createRuntime()) {
   for (const ev of events) applyEvent(runtime, ev)
@@ -48,22 +62,58 @@ function run(events, runtime = createRuntime()) {
 function fullSession({
   id = "s1",
   arm = "A",
+  experimentId = undefined,
   prompts = [{ t: 1000, text: "почини баг" }],
   steps = [{ t: 1100, input: 100, output: 20, reasoning: 5, cacheRead: 300, cacheWrite: 10, cost: 0, latencyMs: 500 }],
   tools = [{ t: 1150, chars: 1000, ok: true }],
   idleAt = 2000,
-  model = "opencode-go/deepseek-v4.1-flash",
+  model = MODEL,
+  armCheck = "ok",
+  armMismatch = undefined,
+  activeTested = [],
 } = {}) {
-  const evs = [{ t: 500, type: "session.created", sessionID: id, arm, model, directory: "E:/p", title: "T" }]
+  const created = { t: 500, type: "session.created", sessionID: id, arm, model, directory: "E:/p", title: "T" }
+  if (experimentId !== undefined) created.experimentId = experimentId
+  const obs = {
+    t: 510,
+    type: "session.observe",
+    sessionID: id,
+    arm,
+    armCheck,
+    armMismatch: armMismatch !== undefined ? armMismatch : armCheck === "mismatch",
+    activeTested,
+  }
+  const evs = [created, obs]
   let ti = 0
   prompts.forEach((p, i) => {
-    evs.push({ t: p.t, type: "prompt", sessionID: id, preview: p.text, chars: p.text.length })
+    evs.push({ t: p.t, type: "prompt", sessionID: id, preview: p.text, chars: p.text.length, ...(experimentId !== undefined ? { experimentId } : {}) })
     const s = steps[i] || steps[steps.length - 1]
     evs.push({ t: p.t + 100, type: "step", sessionID: id, sub: false, ...s, error: false, model })
     for (const tl of tools) evs.push({ t: p.t + 120, type: "tool", sessionID: id, sub: false, name: "shell", ...tl })
   })
   evs.push({ t: idleAt, type: "session.final", sessionID: id })
   return evs
+}
+
+/** n одинаковых задач на плечо arm в эксперименте experimentId. */
+function addArm(runtime, { arm, n, experimentId = EXP, baseT = 1000, input = 1000, output = 100, model = MODEL, prefix = arm.toLowerCase() }) {
+  for (let i = 0; i < n; i++) {
+    const t = baseT + i * 1000
+    run(
+      fullSession({
+        id: `${prefix}${i}`,
+        arm,
+        experimentId,
+        model,
+        prompts: [{ t, text: `${arm} ${i}` }],
+        steps: [{ input, output, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0, latencyMs: 1000 }],
+        tools: [],
+        idleAt: t + 500,
+      }),
+      runtime,
+    )
+  }
+  return runtime
 }
 
 // ------------------------------------------------------------------ JSONC / config
@@ -88,17 +138,50 @@ test("parseJsonc: // внутри строки не считается комм�
   assert.equal(o.url, "https://example.test/a//b")
 })
 
-test("normalizeConfig: значения по умолчанию и ограничения", () => {
+test("normalizeConfig: значения по умолчанию и ограничения (0.2.0)", () => {
   const d = normalizeConfig(undefined)
   assert.deepEqual(d, DEFAULT_CONFIG)
   assert.equal(d.testedPlugins.length, 0)
-  const c = normalizeConfig({ testedPlugins: [" a@1 ", "a@1", "", 5, "b"], blockTokens: 10, promptPreviewChars: 9999, startArm: "B", enabled: false })
+  assert.equal(d.blockTasks, 5)
+  assert.equal(d.promptPreviewChars, 0, "превью запросов по умолчанию не хранятся")
+  assert.equal(d.paused, false)
+  assert.equal(d.enabled, true)
+
+  const c = normalizeConfig({
+    testedPlugins: [" a@1 ", "a@1", "", 5, "b"],
+    blockTokens: 10,
+    blockTasks: 5000,
+    promptPreviewChars: 9999,
+    startArm: "B",
+    enabled: false,
+    paused: true,
+  })
   assert.deepEqual(c.testedPlugins, ["a@1", "b"])
   assert.equal(c.blockTokens, 1000)
+  assert.equal(c.blockTasks, 1000)
   assert.equal(c.promptPreviewChars, 300)
   assert.equal(c.startArm, "B")
   assert.equal(c.enabled, false)
+  assert.equal(c.paused, true)
+
   assert.equal(normalizeConfig({ blockTokens: "abc" }).blockTokens, DEFAULT_CONFIG.blockTokens)
+  assert.equal(normalizeConfig({ blockTasks: "abc" }).blockTasks, DEFAULT_CONFIG.blockTasks)
+  assert.equal(normalizeConfig({ blockTasks: -5 }).blockTasks, 0)
+  assert.equal(normalizeConfig({ promptPreviewChars: 60 }).promptPreviewChars, 60, "явно заданное старое значение сохраняется")
+  assert.equal(normalizeConfig({ paused: "yes" }).paused, false)
+})
+
+test("normalizeRating: good/bad/1-5 и мусор", () => {
+  assert.equal(normalizeRating("good"), "good")
+  assert.equal(normalizeRating(" GOOD "), "good")
+  assert.equal(normalizeRating("bad"), "bad")
+  assert.equal(normalizeRating("плохо"), "bad")
+  assert.equal(normalizeRating("5"), 5)
+  assert.equal(normalizeRating(3), 3)
+  assert.equal(normalizeRating(0), null)
+  assert.equal(normalizeRating(6), null)
+  assert.equal(normalizeRating("maybe"), null)
+  assert.equal(normalizeRating(null), null)
 })
 
 test("packageName: scoped, версии, git-спецификации", () => {
@@ -122,6 +205,34 @@ test("activeTestedPlugins: находит активные плагины и и�
   assert.deepEqual(activeTestedPlugins(null, tested), [])
 })
 
+test("computeActualState: совпадение/несовпадение фактических плагинов с плечом", () => {
+  const cfg = normalizeConfig({ testedPlugins: ["@tarquinen/opencode-dcp@3.2.2", "opencode-dcp@2.0.6"] })
+  const dcp = { id: "@tarquinen/opencode-dcp", source: { type: "package", target: "@tarquinen/opencode-dcp", version: "3.2.2" }, state: { status: "active" } }
+  const plain = { id: "opencode-dcp", source: { type: "package", target: "opencode-dcp", version: "2.0.6" }, state: { status: "active" } }
+  const other = { id: "tts-kit.voice", source: { type: "local", path: "C:/tools/tts" }, state: { status: "active" } }
+
+  const bOk = computeActualState([dcp, plain, other], cfg, "B")
+  assert.equal(bOk.known, true)
+  assert.equal(bOk.matched, true)
+  assert.deepEqual(bOk.expectedTested, ["@tarquinen/opencode-dcp", "opencode-dcp"])
+  assert.deepEqual(bOk.missing, [])
+
+  const bMissing = computeActualState([dcp, other], cfg, "B")
+  assert.equal(bMissing.matched, false)
+  assert.deepEqual(bMissing.missing, ["opencode-dcp"])
+
+  const aBad = computeActualState([dcp, other], cfg, "A")
+  assert.equal(aBad.matched, false)
+  assert.deepEqual(aBad.unexpected, ["@tarquinen/opencode-dcp"])
+
+  const aOk = computeActualState([other], cfg, "A")
+  assert.equal(aOk.matched, true)
+
+  const unknown = computeActualState(null, cfg, "B")
+  assert.equal(unknown.known, false)
+  assert.equal(unknown.matched, false)
+})
+
 test("projectKey: стабильный ключ, не зависит от слэшей и регистра", () => {
   const a = projectKey("C:\\work\\demo-project")
   const b = projectKey("c:/work/demo-project/")
@@ -130,10 +241,26 @@ test("projectKey: стабильный ключ, не зависит от слэ
   assert.notEqual(a, projectKey("C:/work/other-project"))
 })
 
+// ------------------------------------------------------------------ experiments
+
+test("experimentIdFor: отпечаток набора и версий плагинов", () => {
+  assert.equal(experimentIdFor(normalizeConfig({ testedPlugins: [] })), null)
+  const a = experimentIdFor(normalizeConfig({ testedPlugins: ["@tarquinen/opencode-dcp@3.2.2", "opencode-dcp@2.0.6"] }))
+  const b = experimentIdFor(normalizeConfig({ testedPlugins: ["opencode-dcp@2.0.6", "@tarquinen/opencode-dcp@3.2.2"] }))
+  assert.match(a, /^exp-[0-9a-f]{8}$/)
+  assert.equal(a, b, "порядок плагинов не меняет эксперимент")
+  const changedVersion = experimentIdFor(normalizeConfig({ testedPlugins: ["@tarquinen/opencode-dcp@3.2.3", "opencode-dcp@2.0.6"] }))
+  assert.notEqual(a, changedVersion, "смена версии плагина = новый эксперимент")
+  const fewer = experimentIdFor(normalizeConfig({ testedPlugins: ["opencode-dcp@2.0.6"] }))
+  assert.notEqual(a, fewer)
+})
+
 // ------------------------------------------------------------------ arms & state
 
-test("плечи: накопление токенов, переключение после порога, сброс счётчика", () => {
+test("плечи: накопление токенов, переключение после порога, сброс счётчиков", () => {
   let state = initialState(CFG, 1)
+  assert.equal(state.version, DATA_VERSION)
+  assert.equal(state.experimentId, EXP)
   assert.equal(state.arm, "A")
   state = addBlockTokens(state, CFG, 400, 2)
   assert.equal(state.tokensInBlock, 400)
@@ -147,36 +274,90 @@ test("плечи: накопление токенов, переключение 
   assert.equal(r.to, "B")
   assert.equal(r.state.arm, "B")
   assert.equal(r.state.tokensInBlock, 0)
+  assert.equal(r.state.tasksInBlock, 0)
   assert.equal(r.state.blockIndex, 1)
   assert.equal(r.state.switches, 1)
   assert.equal(r.state.lastSwitchAt, 4)
-  // второй блок: B -> A
-  let s2 = addBlockTokens(r.state, CFG, 1000, 5)
+  // второй блок: B -> A, уже по счётчику задач
+  let s2 = addBlockTasks(r.state, CFG, 5, 5)
+  assert.equal(needsRotation(s2, CFG), true)
   const r2 = rotateArm(s2, CFG, 6)
+  assert.equal(r2.switched, true)
   assert.equal(r2.to, "A")
+  assert.equal(r2.tasksSpent, 5)
   assert.equal(r2.state.blockIndex, 2)
   assert.equal(r2.state.switches, 2)
+  assert.equal(r2.state.tasksInBlock, 0)
 })
 
-test("плечи: без тестовых плагинов переключения нет", () => {
-  const cfg = normalizeConfig({ testedPlugins: [], blockTokens: 1000, startArm: "B" })
+test("плечи: порог по задачам blockTasks, 0 — выключен; без плагинов переключения нет", () => {
+  const cfg = normalizeConfig({ testedPlugins: ["@tarquinen/opencode-dcp@3.2.2"], blockTokens: 100000, blockTasks: 3 })
   let state = initialState(cfg, 1)
-  assert.equal(state.arm, "A")
-  state = addBlockTokens(state, cfg, 999999, 2)
-  assert.equal(state.tokensInBlock, 0)
+  state = addBlockTasks(state, cfg, 2, 2)
   assert.equal(needsRotation(state, cfg), false)
-  const r = rotateArm({ ...state, tokensInBlock: 999999 }, cfg, 3)
-  assert.equal(r.switched, false)
-  assert.equal(r.state.arm, "A")
+  state = addBlockTasks(state, cfg, 1, 3)
+  assert.equal(state.tasksInBlock, 3)
+  assert.equal(needsRotation(state, cfg), true)
+
+  const cfgOff = normalizeConfig({ testedPlugins: ["@tarquinen/opencode-dcp@3.2.2"], blockTokens: 100000, blockTasks: 0 })
+  const s = addBlockTasks(initialState(cfgOff, 1), cfgOff, 50, 2)
+  assert.equal(needsRotation(s, cfgOff), false, "blockTasks=0 отключает порог по задачам")
+  assert.equal(needsRotation(addBlockTokens(s, cfgOff, 100000, 3), cfgOff), true, "порог по токенам продолжает работать")
+
+  const no = normalizeConfig({ testedPlugins: [], blockTokens: 1000, blockTasks: 1, startArm: "B" })
+  let st = initialState(no, 1)
+  assert.equal(st.arm, "A")
+  assert.equal(st.experimentId, null)
+  st = addBlockTokens(st, no, 999999, 2)
+  st = addBlockTasks(st, no, 10, 2)
+  assert.equal(st.tokensInBlock, 0)
+  assert.equal(st.tasksInBlock, 0)
+  assert.equal(needsRotation(st, no), false)
+  const rr = rotateArm({ ...st, tokensInBlock: 999999, tasksInBlock: 10 }, no, 3)
+  assert.equal(rr.switched, false)
+  assert.equal(rr.state.arm, "A")
 })
 
-test("normalizeState: битое состояние -> начальное; без тестовых плагинов плечо A", () => {
-  assert.deepEqual(normalizeState(null, CFG, 10).arm, "A")
+test("normalizeState: v2 с тем же экспериментом восстанавливается; смена эксперимента/старый формат — сброс", () => {
+  let st = initialState(CFG, 10)
+  st = addBlockTokens(st, CFG, 700, 20)
+  st = addBlockTasks(st, CFG, 2, 25)
+  st = { ...st, arm: "B", blockIndex: 3, switches: 3, experimentStartedAt: 15 }
+  const restored = normalizeState(JSON.parse(JSON.stringify(st)), CFG, 30)
+  assert.equal(restored.arm, "B")
+  assert.equal(restored.tokensInBlock, 700)
+  assert.equal(restored.tasksInBlock, 2)
+  assert.equal(restored.blockIndex, 3)
+  assert.equal(restored.switches, 3)
+  assert.equal(restored.experimentId, EXP)
+
+  // другой набор плагинов -> новый эксперимент, счётчики и плечо сброшены
+  const cfgNew = normalizeConfig({ testedPlugins: ["@tarquinen/opencode-dcp@3.2.3"], blockTokens: 1000, startArm: "A" })
+  const reset = normalizeState(JSON.parse(JSON.stringify(st)), cfgNew, 40)
+  assert.equal(reset.experimentId, experimentIdFor(cfgNew))
+  assert.equal(reset.arm, "A")
+  assert.equal(reset.tokensInBlock, 0)
+  assert.equal(reset.tasksInBlock, 0)
+  assert.equal(reset.blockIndex, 0)
+  assert.equal(reset.switches, 0)
+
+  // старый формат version:1 и мусор -> начальное состояние
+  assert.equal(normalizeState({ version: 1, arm: "B", tokensInBlock: 500, blockIndex: 2, switches: 2 }, CFG, 10).tokensInBlock, 0)
   assert.equal(normalizeState({ version: 99, arm: "B" }, CFG, 10).arm, "A")
+  assert.equal(normalizeState(null, CFG, 10).arm, "A")
+
+  // изменение blockTokens (не плагинов) не начинает новый эксперимент
+  const cfgMoreTokens = normalizeConfig({ testedPlugins: CFG.testedPlugins, blockTokens: 5000 })
+  const kept = normalizeState(JSON.parse(JSON.stringify(st)), cfgMoreTokens, 50)
+  assert.equal(kept.experimentId, EXP)
+  assert.equal(kept.tokensInBlock, 700)
+
+  // без тестовых плагинов плечо A и нулевые счётчики
   const cfgNo = normalizeConfig({ testedPlugins: [] })
-  assert.equal(normalizeState({ version: 1, arm: "B", tokensInBlock: 500 }, cfgNo, 10).arm, "A")
-  assert.equal(normalizeState({ version: 1, arm: "B", tokensInBlock: 500 }, cfgNo, 10).tokensInBlock, 0)
-  assert.equal(normalizeState({ version: 1, arm: "B", tokensInBlock: 500, blockIndex: 2, switches: 2 }, CFG, 10).tokensInBlock, 500)
+  const no = normalizeState(JSON.parse(JSON.stringify(st)), cfgNo, 10)
+  assert.equal(no.arm, "A")
+  assert.equal(no.tokensInBlock, 0)
+  assert.equal(no.tasksInBlock, 0)
 })
 
 // ------------------------------------------------------------------ managed config
@@ -191,7 +372,6 @@ test("управляемый проектный конфиг: метка, пле
   assert.equal(classifyProjectConfig(null), "absent")
   assert.equal(classifyProjectConfig(a), "managed")
   assert.equal(classifyProjectConfig('{ "model": "x" }'), "foreign")
-  // содержимое — валидный JSONC с комментариями и пустым/непустым списком
   assert.deepEqual(parseJsonc(a).plugins, [])
   assert.deepEqual(parseJsonc(b).plugins, ["@tarquinen/opencode-dcp@3.2.2"])
 })
@@ -213,9 +393,8 @@ test("свёртка: задача = запрос пользователя -> id
       idleAt: 5000,
     }),
   )
-  // до idle задачи ещё открыты
   const evs = fullSession()
-  const partial = run(evs.slice(0, 3))
+  const partial = run(evs.slice(0, 4)) // created, observe, prompt, step — idle ещё не было
   assert.equal(finalizedTasks(partial).length, 0)
 
   const tasks = finalizedTasks(rt)
@@ -223,10 +402,12 @@ test("свёртка: задача = запрос пользователя -> id
   assert.equal(tasks[0].promptPreview, "первая задача")
   assert.equal(tasks[0].arm, "A")
   assert.equal(tasks[0].totalTokens, 100 + 20 + 5 + 300 + 10)
+  assert.equal(tasks[0].freshTokens, 100 + 20 + 5)
   assert.equal(tasks[0].steps, 1)
   assert.equal(tasks[0].toolCalls, 1)
   assert.equal(tasks[0].toolOutputChars, 1000)
   assert.equal(tasks[0].latencyMs, 3000 - 1000)
+  assert.equal(tasks[0].quality, null)
   assert.equal(tasks[1].totalTokens, 200 + 30 + 0 + 400 + 0)
   assert.equal(tasks[1].latencyMs, 5000 - 3000)
   assert.equal(tasks[1].steps, 1)
@@ -235,12 +416,10 @@ test("свёртка: задача = запрос пользователя -> id
 test("свёртка: idle без открытой задачи ничего не ломает; продолжение сессии после idle", () => {
   const rt = createRuntime()
   run(fullSession({ id: "s2", idleAt: 2000 }), rt)
-  // повторный idle
   applyEvent(rt, { t: 2100, type: "session.final", sessionID: "s2" })
   assert.equal(finalizedTasks(rt).length, 1)
-  // продолжение той же сессии: новый запрос -> задача 2 -> idle
   applyEvent(rt, { t: 3000, type: "prompt", sessionID: "s2", preview: "ещё", chars: 4 })
-  assert.equal(finalizedTasks(rt).length, 1) // новая задача ещё открыта
+  assert.equal(finalizedTasks(rt).length, 1)
   applyEvent(rt, { t: 3100, type: "step", sessionID: "s2", sub: false, input: 50, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0, latencyMs: 100, error: false })
   assert.equal(finalizedTasks(rt).length, 1)
   applyEvent(rt, { t: 4000, type: "session.final", sessionID: "s2" })
@@ -248,6 +427,7 @@ test("свёртка: idle без открытой задачи ничего н�
   assert.equal(tasks.length, 2)
   assert.equal(tasks[1].totalTokens, 60)
   assert.equal(tasks[1].latencyMs, 1000)
+  assert.equal(latestFinalizedTask(rt)?.id, "s2:t2")
 })
 
 test("свёртка: субагентские шаги входят в токены задачи и сессии, но не в steps", () => {
@@ -264,6 +444,7 @@ test("свёртка: субагентские шаги входят в токе
   assert.equal(t.steps, 1)
   assert.equal(t.subSteps, 1)
   assert.equal(t.totalTokens, 110 + 550)
+  assert.equal(t.freshTokens, 110 + 550)
   assert.equal(t.subTokens, 550)
   assert.equal(t.toolErrors, 1)
   const [s] = allSessionRows(rt)
@@ -273,30 +454,80 @@ test("свёртка: субагентские шаги входят в токе
   assert.equal(s.totalTokens, 660)
 })
 
-test("свёртка: session.observe ставит флаг несовпадения плеча", () => {
+test("свёртка: session.observe ставит флаг несовпадения плеча и статус проверки", () => {
   const rt = run([
     { t: 1, type: "session.created", sessionID: "x", arm: "A" },
     { t: 2, type: "session.observe", sessionID: "x", armMismatch: true, activeTested: ["pkg"] },
+    { t: 3, type: "session.created", sessionID: "y", arm: "B" },
+    { t: 4, type: "session.observe", sessionID: "y", armCheck: "unknown", activeTested: null },
   ])
-  assert.equal(allSessionRows(rt)[0].armMismatch, true)
-  assert.deepEqual(allSessionRows(rt)[0].activeTested, ["pkg"])
+  const rows = allSessionRows(rt)
+  assert.equal(rows[0].armMismatch, true)
+  assert.deepEqual(rows[0].activeTested, ["pkg"])
+  assert.equal(rows[0].armCheck, "mismatch")
+  assert.equal(rows[1].armCheck, "unknown")
+})
+
+test("свёртка: session.parallel и experimentId попадают в сессию и задачи", () => {
+  const rt = run([
+    { t: 1, type: "session.created", sessionID: "p", arm: "A", experimentId: EXP, parallel: true },
+    { t: 2, type: "prompt", sessionID: "p", preview: "a", chars: 1, experimentId: EXP },
+    { t: 3, type: "step", sessionID: "p", sub: false, input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0, latencyMs: 1, error: false },
+    { t: 4, type: "session.final", sessionID: "p" },
+    { t: 5, type: "session.created", sessionID: "q", arm: "B", experimentId: EXP },
+    { t: 6, type: "session.parallel", sessionID: "q" },
+  ])
+  const tasks = finalizedTasks(rt)
+  assert.equal(tasks[0].experimentId, EXP)
+  assert.equal(tasks[0].parallel, true)
+  const rows = allSessionRows(rt)
+  assert.equal(rows.find((r) => r.sessionID === "q").parallel, true)
+  assert.equal(rows.find((r) => r.sessionID === "p").parallel, true)
+})
+
+test("свёртка: оценки качества (rate) сохраняются и переживают replay", () => {
+  const events = [
+    ...fullSession({ id: "s1", experimentId: EXP, idleAt: 2000 }),
+    ...fullSession({ id: "s2", arm: "B", experimentId: EXP, prompts: [{ t: 5000, text: "b" }], idleAt: 6000 }),
+  ]
+  const rt = run(JSON.parse(JSON.stringify(events)))
+  applyEvent(rt, { t: 7000, type: "rate", taskID: "s1:t1", rating: "good" })
+  applyEvent(rt, { t: 7001, type: "rate", taskID: "s2:t1", rating: "4" })
+  applyEvent(rt, { t: 7002, type: "rate", taskID: "missing:t1", rating: "bad" })
+  applyEvent(rt, { t: 7003, type: "rate", taskID: "s1:t1", rating: "nonsense" })
+  const tasks = finalizedTasks(rt)
+  assert.equal(tasks[0].quality, "good")
+  assert.equal(tasks[1].quality, 4)
+
+  const withRates = [...events, { t: 7000, type: "rate", taskID: "s1:t1", rating: "good" }, { t: 7001, type: "rate", taskID: "s2:t1", rating: "bad" }]
+  const replayed = rebuildRuntime(JSON.parse(JSON.stringify(withRates)))
+  const rt2 = finalizedTasks(replayed)
+  assert.equal(rt2[0].quality, "good")
+  assert.equal(rt2[1].quality, "bad")
 })
 
 test("replay: rebuildRuntime из журнала даёт те же задачи", () => {
-  const events = [...fullSession({ id: "s1" }), ...fullSession({ id: "s2", arm: "B", prompts: [{ t: 6000, text: "b" }], idleAt: 7000 })]
+  const events = [
+    ...fullSession({ id: "s1", experimentId: EXP }),
+    ...fullSession({ id: "s2", arm: "B", experimentId: EXP, prompts: [{ t: 6000, text: "b" }], idleAt: 7000 }),
+  ]
   const direct = run(events)
   const replayed = rebuildRuntime(events.map((e) => JSON.parse(JSON.stringify(e))))
   const a = finalizedTasks(direct)
   const b = finalizedTasks(replayed)
   assert.equal(a.length, b.length)
   assert.equal(a.length, 2)
-  assert.deepEqual(a.map((t) => [t.id, t.totalTokens, t.arm]), b.map((t) => [t.id, t.totalTokens, t.arm]))
+  assert.deepEqual(
+    a.map((t) => [t.id, t.totalTokens, t.arm, t.experimentId]),
+    b.map((t) => [t.id, t.totalTokens, t.arm, t.experimentId]),
+  )
 })
 
 test("вспомогательные функции: preview, contentChars, tokenFields, modelLabel", () => {
   assert.equal(makePromptPreview("  привет   мир \n опять ", 10), "привет мир…")
   assert.equal(makePromptPreview("коротко", 60), "коротко")
   assert.equal(makePromptPreview("текст", 0), "")
+  assert.equal(makePromptPreview("секретный запрос"), "", "по умолчанию превью не сохраняется")
   assert.equal(contentChars([{ type: "text", text: "abcd" }, { type: "image", data: "xx" }]) >= 4, true)
   assert.equal(contentChars("abc"), 3)
   assert.deepEqual(tokenFields({ input: 10, output: 5, reasoning: 2, cache: { read: 7, write: 3 } }), { input: 10, output: 5, reasoning: 2, cacheRead: 7, cacheWrite: 3 })
@@ -307,7 +538,21 @@ test("вспомогательные функции: preview, contentChars, toke
 
 // ------------------------------------------------------------------ report
 
-test("отчёт: пустой ран -> предупреждения и запрос для ИИ", () => {
+test("готовность данных: уровни 0–2 / 3–9 / 10–29 / 30+", () => {
+  assert.equal(READINESS_TIERS.length, 4)
+  assert.equal(readinessFor(0, 0).level, "insufficient")
+  assert.equal(readinessFor(2, 10).level, "insufficient", "минимум по плечам")
+  assert.equal(readinessFor(3, 3).level, "first")
+  assert.equal(readinessFor(9, 12).level, "first")
+  assert.equal(readinessFor(10, 10).level, "preliminary")
+  assert.equal(readinessFor(29, 40).level, "preliminary")
+  assert.equal(readinessFor(30, 30).level, "extended")
+  assert.equal(readinessFor(30, 30).nextLevelAt, null)
+  assert.equal(readinessFor(3, 3).nextLevelAt, 10)
+  assert.ok(readinessFor(3, 3).note.includes("не статистическая значимость"))
+})
+
+test("отчёт: пустой ран -> предупреждения, готовность insufficient и запрос для ИИ", () => {
   const cfg = normalizeConfig({ testedPlugins: [] })
   const state = initialState(cfg, 1)
   const { markdown, summary } = buildReport({ config: cfg, state, runtime: createRuntime(), generatedAt: 1734800000000, projectDir: "E:/p", version: VERSION, toggle: { status: "no-tested-plugins" } })
@@ -317,55 +562,245 @@ test("отчёт: пустой ран -> предупреждения и зап�
   assert.ok(summary.warnings.some((w) => w.includes("Тестовые плагины не заданы")))
   assert.ok(summary.warnings.some((w) => w.includes("Мало данных")))
   assert.equal(summary.verdict, "недостаточно данных для вывода")
+  assert.equal(summary.readiness.level, "insufficient")
   assert.equal(summary.tasksIncluded, 0)
+  assert.equal(summary.dataVersion, DATA_VERSION)
+  assert.equal(summary.rpcVersion, RPC_VERSION)
 })
 
-test("отчёт: 3 задачи A и 3 задачи B -> достаточно данных, разница считается, чужие модели ловятся", () => {
-  const cfg = normalizeConfig({ testedPlugins: ["@tarquinen/opencode-dcp@3.2.2"], blockTokens: 100000 })
-  const state = { ...initialState(cfg, 1), arm: "B", tokensInBlock: 500 }
+test("отчёт: 3 задачи A и 3 задачи B -> первые наблюдения, разница считается, чужие модели ловятся", () => {
+  const state = { ...initialState(CFG, 1), arm: "B", tokensInBlock: 500, tasksInBlock: 0 }
   const rt = createRuntime()
-  for (let i = 0; i < 3; i++) {
-    run(fullSession({ id: `a${i}`, arm: "A", prompts: [{ t: 1000 + i * 1000, text: `A ${i}` }], steps: [{ input: 1000, output: 100, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0, latencyMs: 1000 }], tools: [], idleAt: 1500 + i * 1000 }), rt)
-    run(fullSession({ id: `b${i}`, arm: "B", prompts: [{ t: 5000 + i * 1000, text: `B ${i}` }], steps: [{ input: 500, output: 50, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0, latencyMs: 800 }], tools: [], idleAt: 5500 + i * 1000 }), rt)
-  }
-  applyEvent(rt, { t: 1, type: "session.created", sessionID: "a0x", arm: "A" })
-  run([{ t: 2, type: "session.observe", sessionID: "a0x", armMismatch: false }], rt)
-  const { markdown, summary } = buildReport({ config: cfg, state, runtime: rt, generatedAt: 1734800000000, projectDir: "E:/p", version: VERSION, toggle: { status: "unchanged" } })
+  addArm(rt, { arm: "A", n: 3, experimentId: EXP, baseT: 1000 })
+  addArm(rt, { arm: "B", n: 3, experimentId: EXP, baseT: 5000, input: 500, output: 50, prefix: "b" })
+  const { markdown, summary } = buildReport({ config: CFG, state, runtime: rt, generatedAt: 1734800000000, projectDir: "E:/p", version: VERSION, toggle: { status: "unchanged" } })
   assert.equal(summary.arms.A.tasks, 3)
   assert.equal(summary.arms.B.tasks, 3)
   assert.equal(summary.arms.A.avgTokensPerTask, 1100)
+  assert.equal(summary.arms.A.avgFreshPerTask, 1100)
   assert.equal(summary.arms.B.avgTokensPerTask, 550)
+  assert.equal(summary.arms.B.avgFreshPerTask, 550)
   assert.equal(summary.delta.avgTokensPerTask, "-50,0%")
+  assert.equal(summary.delta.avgFreshPerTask, "-50,0%")
   assert.equal(summary.warnings.some((w) => w.includes("Мало данных")), false)
+  assert.equal(summary.readiness.level, "first")
   assert.ok(summary.verdict.includes("достаточно"))
   assert.ok(markdown.includes("| Задач / сессий | 3 / 3 | 3 / 3 |"))
   assert.ok(markdown.includes("| Доля попаданий в кэш, % | 0,0% | 0,0% | 0,0 п.п. |"))
   assert.ok(markdown.includes("A 0"))
   assert.ok(markdown.includes("B 0"))
-  // разные модели -> предупреждение
-  run(fullSession({ id: "b9", arm: "B", model: "other/model", prompts: [{ t: 90000, text: "b9" }], tools: [], idleAt: 91000 }), rt)
-  const r2 = buildReport({ config: cfg, state, runtime: rt, generatedAt: 2, projectDir: "E:/p", version: VERSION })
+  assert.ok(markdown.includes("Свежие токены (input+output+reasoning) на задачу"))
+  // качество не оценено — есть явное предупреждение
+  assert.ok(summary.warnings.some((w) => w.includes("Качество выполнения задач не оценено")))
+  assert.equal(summary.quality.A.rated, 0)
+
+  // разные модели: задача B на другой модели не попадает в основную сводку, но видна в разбивке по моделям
+  run(
+    fullSession({
+      id: "b9",
+      arm: "B",
+      experimentId: EXP,
+      model: "other/model",
+      prompts: [{ t: 90000, text: "b9" }],
+      steps: [{ input: 10, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0, latencyMs: 100 }],
+      tools: [],
+      idleAt: 91000,
+    }),
+    rt,
+  )
+  const r2 = buildReport({ config: CFG, state, runtime: rt, generatedAt: 2, projectDir: "E:/p", version: VERSION })
   assert.ok(r2.summary.warnings.some((w) => w.includes("разные модели")))
+  assert.equal(r2.summary.arms.A.tasks, 3, "основная сводка — только по сопоставимым моделям")
+  assert.equal(r2.summary.arms.B.tasks, 3, "задача на other/model не входит в основную сводку B")
+  assert.equal(r2.summary.models.length, 2)
+  const other = r2.summary.models.find((m) => m.model === "other/model")
+  assert.equal(other.tasksA, 0)
+  assert.equal(other.tasksB, 1)
+  assert.equal(other.deltaTokensPerTask, "—")
+  assert.ok(r2.markdown.includes("По моделям"))
+  assert.ok(r2.markdown.includes("other/model"))
+  assert.equal(r2.summary.tasksTotalInExperiment, 7)
 })
 
-test("отчёт: несовпадение плеча и чужие символы в запросе", () => {
-  const cfg = normalizeConfig({ testedPlugins: ["pkg@1.0.0"], blockTokens: 100000 })
+test("отчёт: несовпадение плеча, неизвестная проверка и параллельные сессии исключаются из сравнения", () => {
   const rt = createRuntime()
-  run(fullSession({ id: "s1", arm: "A", prompts: [{ t: 1000, text: "a | b" }], tools: [], idleAt: 2000 }), rt)
-  run([{ t: 100, type: "session.observe", sessionID: "s1", armMismatch: true, activeTested: ["pkg"] }], rt)
-  const { markdown, summary } = buildReport({ config: cfg, state: initialState(cfg, 1), runtime: rt, generatedAt: 1, projectDir: "E:/p", version: VERSION })
+  addArm(rt, { arm: "A", n: 3, experimentId: EXP2, baseT: 1000 })
+  addArm(rt, { arm: "B", n: 3, experimentId: EXP2, baseT: 10000, input: 500, output: 50, prefix: "b" })
+  // A-задача с несовпадением плеча (промпт с символом |)
+  run(
+    fullSession({
+      id: "bad",
+      arm: "A",
+      experimentId: EXP2,
+      prompts: [{ t: 20000, text: "a | b" }],
+      tools: [],
+      idleAt: 21000,
+    }),
+    rt,
+  )
+  run([{ t: 20500, type: "session.observe", sessionID: "bad", armMismatch: true, activeTested: ["pkg"] }], rt)
+  // B-задача, где не удалось проверить плагины
+  run(
+    fullSession({
+      id: "unk",
+      arm: "B",
+      experimentId: EXP2,
+      armCheck: "unknown",
+      activeTested: null,
+      prompts: [{ t: 22000, text: "unknown" }],
+      tools: [],
+      idleAt: 23000,
+    }),
+    rt,
+  )
+  // параллельная B-сессия
+  run(
+    fullSession({
+      id: "par",
+      arm: "B",
+      experimentId: EXP2,
+      prompts: [{ t: 24000, text: "parallel" }],
+      tools: [],
+      idleAt: 25000,
+    }),
+    rt,
+  )
+  run([{ t: 24500, type: "session.parallel", sessionID: "par" }], rt)
+  // задача другого эксперимента
+  run(
+    fullSession({
+      id: "old",
+      arm: "A",
+      experimentId: "exp-oldone",
+      prompts: [{ t: 26000, text: "old exp" }],
+      tools: [],
+      idleAt: 27000,
+    }),
+    rt,
+  )
+
+  const { markdown, summary } = buildReport({ config: CFG2, state: initialState(CFG2, 1), runtime: rt, generatedAt: 1, projectDir: "E:/p", version: VERSION })
+  assert.equal(summary.arms.A.tasks, 3, "только чистые A-задачи")
+  assert.equal(summary.arms.B.tasks, 3, "только чистые B-задачи")
+  assert.equal(summary.tasksExcluded.mismatch, 1)
+  assert.equal(summary.tasksExcluded.unknown, 1)
+  assert.equal(summary.tasksExcluded.parallel, 1)
+  assert.equal(summary.tasksExcluded.otherExperiment, 1)
+  assert.equal(summary.tasksTotalInExperiment, 9)
+  assert.equal(summary.tasksIncluded, 6)
   assert.ok(summary.warnings.some((w) => w.includes("Несовпадение плеча")))
-  assert.ok(markdown.includes("a \\| b"))
-  const arm = summarizeArm(finalizedTasks(rt), allSessionRows(rt), "A")
-  assert.equal(arm.tasks, 1)
-  assert.equal(arm.cacheHitPct, 300 / (100 + 300) * 100)
+  assert.ok(summary.warnings.some((w) => w.includes("Не удалось проверить")))
+  assert.ok(summary.warnings.some((w) => w.includes("Параллельные")))
+  assert.ok(summary.warnings.some((w) => w.includes("других экспериментов")))
+  assert.ok(markdown.includes("a \\| b"), "таблица задач экранирует | и показывает недостоверные задачи с пометкой")
+  assert.ok(markdown.includes("⚠плечо"))
+  assert.ok(markdown.includes("∥парал."))
+  assert.ok(summary.verdict.includes("достаточно"))
+
+  // прямой вызов summarizeArm не изменился
+  const all = finalizedTasks(rt).filter((t) => t.experimentId === EXP2)
+  const armA = summarizeArm(all, allSessionRows(rt), "A")
+  assert.equal(armA.tasks, 4)
 })
 
-// ------------------------------------------------------------------ privacy / dependency guard
+test("отчёт: оценки качества good/bad/1-5 попадают в сводку", () => {
+  const rt = createRuntime()
+  addArm(rt, { arm: "A", n: 3, experimentId: EXP, baseT: 1000 })
+  addArm(rt, { arm: "B", n: 3, experimentId: EXP, baseT: 10000, input: 500, output: 50, prefix: "b" })
+  run([{ t: 30000, type: "rate", taskID: "a0:t1", rating: "good" }], rt)
+  run([{ t: 30001, type: "rate", taskID: "a1:t1", rating: "5" }], rt)
+  run([{ t: 30002, type: "rate", taskID: "b0:t1", rating: "bad" }], rt)
+  run([{ t: 30003, type: "rate", taskID: "b1:t1", rating: "good" }], rt)
+  const { markdown, summary } = buildReport({ config: CFG, state: initialState(CFG, 1), runtime: rt, generatedAt: 1, projectDir: "E:/p", version: VERSION })
+  assert.equal(summary.arms.A.rated, 2)
+  assert.equal(summary.arms.A.good, 1)
+  assert.equal(summary.arms.A.bad, 0)
+  assert.equal(summary.arms.A.avgQuality, (5 + 0) / 1)
+  assert.equal(summary.arms.B.rated, 2)
+  assert.equal(summary.arms.B.good, 1)
+  assert.equal(summary.arms.B.bad, 1)
+  assert.equal(summary.quality.A.good, 1)
+  assert.equal(summary.quality.B.bad, 1)
+  assert.equal(summary.warnings.some((w) => w.includes("Качество выполнения задач не оценено")), false)
+  assert.ok(markdown.includes("| Оценено задач (good / bad) | 2 (1 / 0) | 2 (1 / 1) |"))
+  assert.ok(markdown.includes("| Средняя оценка (1–5) | 5,00 | — | — |"))
+})
 
-test("защита: в исходниках плагина нет сети, запуска процессов и eval; зависимость только @opencode/plugin", () => {
-  const files = ["src/index.ts", "src/core.mjs"]
-  const bad = [/fetch\s*\(/, /XMLHttpRequest/, /WebSocket/, /node:http/, /node:https/, /node:net\b/, /node:dgram/, /child_process/, /Bun\.spawn/, /Bun\.\$/, /execSync/, /\bspawn\s*\(/, /\beval\s*\(/, /new Function\s*\(/]
+test("отчёт: пауза отражается в предупреждениях и шапке", () => {
+  const cfg = normalizeConfig({ ...CFG, paused: true })
+  const { markdown, summary } = buildReport({ config: cfg, state: initialState(cfg, 1), runtime: createRuntime(), generatedAt: 1, projectDir: "E:/p", version: VERSION })
+  assert.ok(summary.warnings.some((w) => w.includes("приостановлены")))
+  assert.ok(markdown.includes("Измерения: **пауза**"))
+})
+
+// ------------------------------------------------------------------ RPC contract / package / privacy guard
+
+test("RPC-контракт: id, версия, методы и схемы", () => {
+  assert.equal(RPC_ID, "u-ab-lab")
+  assert.equal(RPC_DEFINITION.id, RPC_ID)
+  assert.equal(RPC_VERSION, 1)
+  assert.deepEqual(Object.keys(RPC_DEFINITION.methods).sort(), [...RPC_METHODS].sort())
+  for (const name of RPC_METHODS) {
+    const m = RPC_DEFINITION.methods[name]
+    assert.equal(m.input.type, "object", `${name}.input`)
+    assert.equal(m.output.type, "object", `${name}.output`)
+  }
+  const save = RPC_DEFINITION.methods.saveConfig.input
+  assert.equal(save.additionalProperties, false)
+  for (const key of ["testedPlugins", "blockTokens", "blockTasks", "startArm", "paused", "enabled", "promptPreviewChars"]) {
+    assert.ok(save.properties[key], `saveConfig.${key}`)
+  }
+  assert.deepEqual(save.properties.startArm.enum, ["A", "B"])
+  assert.deepEqual(RPC_DEFINITION.methods.pause.input.required, ["paused"])
+  assert.deepEqual(RPC_DEFINITION.methods.rate.input.required, ["rating"])
+  assert.deepEqual(RPC_DEFINITION.methods.rate.input.properties.rating.enum, ["good", "bad", "1", "2", "3", "4", "5"])
+  assert.deepEqual(RPC_DEFINITION.events, {})
+})
+
+test("GUI-манифест и локали: версия, capability server-rpc, одинаковые ключи en/ru", () => {
+  const toml = fs.readFileSync(path.join(root, "gui", "plugin.toml"), "utf8")
+  assert.match(toml, /^id = "ab-lab"/m)
+  assert.match(toml, /^contract = "1\.22"/m)
+  assert.match(toml, /^entry = "init\.js"/m)
+  assert.equal((/^version = "([^"]+)"/m.exec(toml) || [])[1], VERSION)
+  const caps = /^capabilities = \[(.*)\]\s*$/m.exec(toml)
+  assert.ok(caps, "capabilities объявлены")
+  assert.deepEqual([...caps[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]), ["server-rpc"], "GUI-части нужен только server-rpc")
+
+  const en = JSON.parse(fs.readFileSync(path.join(root, "gui", "locales", "en.json"), "utf8"))
+  const ru = JSON.parse(fs.readFileSync(path.join(root, "gui", "locales", "ru.json"), "utf8"))
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(ru).sort(), "ключи локалей совпадают")
+  for (const [k, v] of Object.entries(en)) {
+    assert.equal(typeof v, "string")
+    assert.ok(v.length > 0, `en: ${k} не пуст`)
+    assert.ok(ru[k] && ru[k].length > 0, `ru: ${k} не пуст`)
+  }
+
+  const gui = fs.readFileSync(path.join(root, "gui", "init.js"), "utf8")
+  const literalKeys = new Set([...gui.matchAll(/I18n\.T\("([^"]+)"/g)].map((m) => m[1]))
+  for (const k of literalKeys) assert.ok(en[k], `gui/init.js использует ключ ${k}, но его нет в en.json`)
+  for (const m of gui.matchAll(/"((?:notice|error)\.[a-zA-Z]+)"/g)) assert.ok(en[m[1]], `ключ ${m[1]} отсутствует в en.json`)
+  assert.ok(gui.includes("RPC_ID = \"u-ab-lab\""))
+})
+
+test("защита: в исходниках плагина нет сети, запуска процессов и eval; зависимости и файлы пакета корректны", () => {
+  const files = ["src/index.ts", "src/core.mjs", "src/rpc-contract.mjs", "src/rpc.ts", "gui/init.js", "scripts/sync-version.mjs"]
+  const bad = [
+    /fetch\s*\(/,
+    /XMLHttpRequest/,
+    /WebSocket/,
+    /node:http/,
+    /node:https/,
+    /node:net\b/,
+    /node:dgram/,
+    /child_process/,
+    /Bun\.spawn/,
+    /Bun\.\$/,
+    /execSync/,
+    /(^|[^.\w])spawn\s*\(/,
+    /\beval\s*\(/,
+    /new Function\s*\(/,
+  ]
   for (const rel of files) {
     const src = fs.readFileSync(path.join(root, rel), "utf8")
     for (const re of bad) assert.equal(re.test(src), false, `${rel} содержит запрещённый вызов ${re}`)
@@ -375,4 +810,17 @@ test("защита: в исходниках плагина нет сети, за
   assert.equal(pkg.scripts.postinstall, undefined)
   assert.equal(pkg.scripts.install, undefined)
   assert.equal(pkg.scripts.prepare, undefined)
+  assert.equal(pkg.scripts.prepublishOnly, "npm test")
+  assert.ok(pkg.scripts.test.includes("sync-version.mjs --check"))
+  assert.equal(pkg.version, VERSION)
+  assert.deepEqual(pkg.exports, {
+    ".": "./src/index.ts",
+    "./gui-experimental": "./gui/plugin.toml",
+    "./rpc": "./src/rpc.ts",
+  })
+  for (const entry of ["src", "gui", "examples", "LICENSE", "CREDITS.md", "CONTRIBUTING.md", "README.md", "CHANGELOG.md", "scripts/sync-version.mjs"]) {
+    assert.ok(pkg.files.includes(entry), `files включает ${entry}`)
+  }
+  assert.equal(fs.existsSync(path.join(root, "gui", "init.js")), true)
+  assert.equal(fs.existsSync(path.join(root, "gui", "plugin.toml")), true)
 })

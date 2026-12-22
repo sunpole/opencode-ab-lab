@@ -1,23 +1,23 @@
 # AB Lab
 
-**An unofficial server plugin for OpenCode V2** (`opencode-ab-lab`) — automatically compares work without optimization plugins (arm A) and with them (arm B) during normal use, stores local logs, and writes an AI-readable report. The plugin runs in the OpenCode server that serves OpenCode Desktop; the OpenCode CLI connected to that server loads it as well. OpenCode and OpenCode Desktop are developed by the OpenCode team ([opencode.ai](https://opencode.ai)); this plugin is not affiliated with or endorsed by the OpenCode team.
+**An unofficial server + GUI plugin for OpenCode V2 / OpenCode Desktop** (`opencode-ab-lab`) — automatically compares work without optimization plugins (arm A) and with them (arm B) during normal use, stores local logs, and writes an AI-readable report. The server part runs in the OpenCode server that serves OpenCode Desktop (the OpenCode CLI connected to that server loads it as well); the GUI part adds an indicator and a side panel to OpenCode Desktop. OpenCode and OpenCode Desktop are developed by the OpenCode team ([opencode.ai](https://opencode.ai)); this plugin is not affiliated with or endorsed by the OpenCode team.
 
-**Status:** public repository, version 0.1.1, MIT License. Published on npm as [`opencode-ab-lab@0.1.1`](https://www.npmjs.com/package/opencode-ab-lab). Automated tests: 20/20 pass (`npm test`). Live event capture and report generation were verified with a headless OpenCode session; a full arm switch A↔B with a real optimization plugin and the `/ab-status` / `/ab-report` commands in the interactive TUI are not yet verified (see Known validation limits).
+**Status:** public repository, version 0.2.0, MIT License. Published on npm as [`opencode-ab-lab@0.2.0`](https://www.npmjs.com/package/opencode-ab-lab). Automated tests: 30/30 pass (`npm test`). Version 0.2.0 adds the OpenCode Desktop GUI panel (contract `1.22`) and hardens the measurement core (experiments, exclusion of unreliable tasks, task-count threshold, quality rating). A full arm switch A↔B with a real optimization plugin and the interactive checks in Desktop/TUI are still to be validated manually (see Known validation limits).
 
 ## Quick start
 
 ### 1. Install from npm or GitHub
 
-Requires OpenCode 2.6.6+ and its bundled CLI (server plugin API 2.5+):
+Requires OpenCode Desktop 2.6.6+ for the GUI panel (GUI plugin contract `1.22`) and OpenCode 2.6.6+ with the server plugin API 2.5+ for the server part:
 
 ```sh
-opencode plugin add opencode-ab-lab@0.1.1     # from npm
+opencode plugin add opencode-ab-lab@0.2.0     # from npm
 opencode plugin add github:sunpole/opencode-ab-lab   # or directly from GitHub
 ```
 
-To pin a GitHub release: `opencode plugin add github:sunpole/opencode-ab-lab#v0.1.1`.
+To pin a GitHub release: `opencode plugin add github:sunpole/opencode-ab-lab#v0.2.0`.
 
-Check that the plugin is active: `opencode plugin list` should show `u-ab-lab`. OpenCode reloads plugins automatically; use `/reload` or `opencode service restart` if needed.
+Check that the plugin is active: `opencode plugin list` should show `u-ab-lab`. OpenCode reloads plugins automatically; use `/reload` or `opencode service restart` if needed. On first launch OpenCode Desktop asks to approve the GUI part — it requests only the `server-rpc` capability (no network). The indicator `AB Lab · A · 30%` appears in the session header; click it or run the `AB Lab` command to open the side panel.
 
 > If `opencode plugin add` fails with “Plugin package has no server, GUI, or TUI entrypoint” or another package error, your `opencode` CLI is older than 2.6.6. Use the CLI bundled with OpenCode Desktop 2.6.6+ (on Windows: `%LOCALAPPDATA%\Programs\ai.opencode.desktop\opencode-cli.exe`) or option 2.
 
@@ -35,7 +35,7 @@ cd opencode-ab-lab
 sh scripts/install.sh        # macOS / Linux
 ```
 
-The script copies the whole package (`package.json`, `src/`, `examples/`, `README.md`, `CHANGELOG.md`, `LICENSE`, `CREDITS.md`, `CONTRIBUTING.md`) to `~/.config/opencode/plugins/opencode-ab-lab` (`%USERPROFILE%\.config\opencode\plugins\opencode-ab-lab` on Windows), where OpenCode discovers plugin package folders automatically. Re-running replaces the installed copy cleanly. Remove it with `-Uninstall` (PowerShell) or `--uninstall` (sh). If you previously added the plugin via `opencode plugin add` or a path in `plugins`, remove that entry first so the plugin is not loaded twice.
+The script copies the whole package (`package.json`, `src/`, `gui/`, `examples/`, `README.md`, `CHANGELOG.md`, `LICENSE`, `CREDITS.md`, `CONTRIBUTING.md`) to `~/.config/opencode/plugins/opencode-ab-lab` (`%USERPROFILE%\.config\opencode\plugins\opencode-ab-lab` on Windows), where OpenCode discovers plugin package folders automatically. Re-running replaces the installed copy cleanly. Remove it with `-Uninstall` (PowerShell) or `--uninstall` (sh). If you previously added the plugin via `opencode plugin add` or a path in `plugins`, remove that entry first so the plugin is not loaded twice.
 
 ### 3. Try without installing
 
@@ -51,21 +51,38 @@ Add the checkout folder to `plugins` in your global `opencode.jsonc`:
 
 The path must point to the plugin folder (not to a single file). Remove the entry to uninstall.
 
+## GUI panel (OpenCode Desktop, contract 1.22)
+
+The GUI part (`gui/`) talks to the server part only through RPC (`id: u-ab-lab`, `RPC_VERSION = 1`) and requests the single capability `server-rpc`.
+
+- **Header indicator:** `AB Lab · A · 30%` — current arm and block progress; a red `!` means the actually loaded plugins do not match the arm. Click to open the panel.
+- **Side panel «AB Lab»:**
+  - **Now:** next arm (A — standard work without tested plugins; B — standard work + tested plugins), actual plugin state (matches / does NOT match / could not check), experiment id, block progress by tokens **and** tasks, switch count, last event time, collection status.
+  - **Experiment settings:** the list of tested plugins for arm B (one npm spec per line or comma-separated, e.g. `@tarquinen/opencode-dcp@3.2.2` and `opencode-dcp@2.0.6`), `blockTokens`, `blockTasks`, start arm; saving writes `.opencode/ab-lab.jsonc` through RPC (atomic write with a `.bak` backup). Changing the list or a plugin version starts a new experiment.
+  - **Controls:** pause/resume measurements (`paused`), stop the experiment with confirmation (restores the managed project config to standard work, arm A), rebuild the report, start collecting after a stop. Forced A↔B switching lives in the **Diagnostics** section only.
+  - **Result:** table A vs B (tasks, tokens/task, fresh tokens/task, cache read/task, time/task, errors/task, rated good/bad), data readiness level, per-model breakdown, excluded tasks, warnings, buttons to rate the latest completed task (good/bad), copy the full report with the AI prompt, and the full `report.md`.
+- **No automatic “helps/hurts” verdict:** the panel shows numbers, warnings and the data readiness tier; the conclusion is left to you or an AI analysis of the report.
+- The panel works in the OpenCode Desktop window for the project of the active session; the server part keeps working without the GUI (commands and files below).
+
 ## Features
 
-- **Automatic A/B arms:** A = without tested plugins, B = with `testedPlugins` from `.opencode/ab-lab.jsonc`. Each new root session gets the current arm; tokens of every step (including subagents) accumulate in a block counter. Before a new root session starts, if the counter has reached `blockTokens` (default 150,000), the arm flips A↔B and the managed project config is rewritten. The current session never switches arms mid-run.
-- **Managed project config:** only `<project>/.opencode/opencode.jsonc` carrying the `AB-LAB MANAGED FILE (opencode-ab-lab)` marker (arm A → `"plugins": []`, arm B → the tested plugins list). A foreign project config is never overwritten: the plugin falls back to observe-only and reports a warning.
+- **Automatic A/B arms:** A = standard work without tested plugins, B = standard work with `testedPlugins` from `.opencode/ab-lab.jsonc`. Each new root session gets the current arm; tokens of every step (including subagents) accumulate in a block counter. Before a new root session starts, if the counter has reached `blockTokens` (default 150,000) **or** `blockTasks` (default 5 completed tasks), the arm flips A↔B and the managed project config is rewritten. The current session never switches arms mid-run.
+- **Experiments are isolated:** `experimentId` is a fingerprint of the exact `testedPlugins` specs. Changing the list or a plugin version starts a new experiment; old tasks stay in history and are never mixed into the new comparison.
+- **Managed project config:** only `<project>/.opencode/opencode.jsonc` carrying the `AB-LAB MANAGED FILE (opencode-ab-lab)` marker (arm A → `"plugins": []`, arm B → the tested plugins list). A foreign project config is never overwritten: the plugin falls back to observe-only and reports a warning. Writes are atomic with a `.bak` backup and read-back verification.
 - **Observe-only by default:** without `.opencode/ab-lab.jsonc` (or with an empty `testedPlugins`) nothing is switched and no project files are written; the plugin only collects a baseline (arm A).
-- **Per-task and per-session metrics:** `input`, `output`, `reasoning`, `cache.read`, `cache.write`, cost, latency, steps, subagent steps and tokens, tool calls and output size, tool/step errors, compactions, auxiliary usage (titles/compaction).
-- **Arm check:** at the first prompt of a session the plugin compares the assigned arm with the plugins actually active (`ctx.plugin.list()`) and flags a mismatch in the report.
-- **AI-readable report:** `report.md` with per-arm summary, B−A delta, per-task table, warnings, and a ready-to-copy analysis prompt; plus `report.json`, `tasks.jsonl`, `sessions.jsonl`, `events.jsonl`, `state.json`.
-- **Commands:** `/ab-status` (arm, block progress, counts, data path) and `/ab-report` (rebuild the report and print a short summary).
-- **Privacy and safety:** zero network calls, one runtime dependency (`@opencode/plugin`), no answer text or tool content stored, prompt previews limited to `promptPreviewChars` (default 60, `0` disables them).
-- **Survives reloads and restarts:** state and tasks are rebuilt from the append-only `events.jsonl`.
+- **Per-task and per-session metrics:** `input`, `output`, `reasoning`, `cache.read`, `cache.write`, cost, latency, steps, subagent steps and tokens, tool calls and output size, tool/step errors, compactions, auxiliary usage (titles/compaction). Fresh tokens (`input+output+reasoning`) are reported separately from cache tokens.
+- **Reliability filters:** at the first prompt of a session the plugin compares the assigned arm with the actually active plugins (`ctx.plugin.list()`). Tasks with an arm mismatch, with an unverified arm check, and tasks from overlapping parallel root sessions are marked and excluded from the B−A comparison; the headline B−A summary uses only models present in both arms (per-model breakdown is included).
+- **Readiness levels (orientative, not statistical significance):** 0–2 tasks per arm — insufficient data; 3–9 — first observations; 10–29 — preliminary comparison; 30+ — extended sample. Three tasks per arm only prove that the mechanics work.
+- **Quality rating:** `/ab-rate good|bad|1-5` or the panel buttons rate the latest completed task; the rating is stored in `tasks.jsonl` (`quality`) and shown next to token metrics. Without ratings the report and panel explicitly say “task quality is not rated”.
+- **Pause ≠ stop:** `paused: true` (`/ab-pause`, panel) stops recording and rotation without touching the arm or project config; stopping (`enabled: false`, `/ab-stop`, panel) stops collection and restores the managed project config to standard work (arm A, no tested plugins).
+- **AI-readable report:** `report.md` with readiness, warnings, per-arm summary, B−A delta, per-model breakdown, per-task table with quality, and a ready-to-copy analysis prompt; plus `report.json`, `tasks.jsonl`, `sessions.jsonl`, `events.jsonl`, `state.json`.
+- **Commands:** `/ab-status`, `/ab-report`, `/ab-rate good|bad|1-5`, `/ab-pause`, `/ab-stop`.
+- **Privacy and safety:** zero network calls, one runtime dependency (`@opencode/plugin`), no answer text or tool content stored, `promptPreviewChars` defaults to `0` (no prompt previews are stored; an explicitly set old value is kept).
+- **Survives reloads and restarts:** state and tasks are rebuilt from the append-only `events.jsonl`; state, managed config and user config writes are sequential and atomic.
 
 ## Requirements
 
-- OpenCode V2 with the server plugin API 2.5+ (verified with OpenCode CLI 2.5.1 against the 2.6.6 server, and GitHub install with the Desktop-bundled CLI 2.6.6).
+- OpenCode Desktop 2.6.6+ (GUI plugin contract `1.22`) for the panel; OpenCode 2.6.6+ with the server plugin API 2.5+ for the server part (verified with the Desktop-bundled CLI 2.6.6).
 - Windows, macOS, or Linux. Node.js 20+ is needed only to run the tests and `npm pack`.
 - A tested optimization plugin is optional and chosen by you; AB Lab does not install plugins.
 
@@ -76,22 +93,25 @@ Create `<project>/.opencode/ab-lab.jsonc` (see `examples/ab-lab.example.jsonc`):
 ```jsonc
 {
   // Tested optimization plugins for arm B (with version). Do NOT install them globally.
-  "testedPlugins": ["@tarquinen/opencode-dcp@3.2.2"],
+  "testedPlugins": ["@tarquinen/opencode-dcp@3.2.2", "opencode-dcp@2.0.6"],
   "blockTokens": 150000,
+  "blockTasks": 5,
   "startArm": "A"
 }
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | Disable the plugin in this project |
+| `enabled` | `true` | Disable the plugin in this project; `false` restores the managed project config to arm A |
 | `testedPlugins` | `[]` | Optimization plugins for arm B (package specs with versions). Empty = observe only |
 | `blockTokens` | `150000` | Arm switch threshold in tokens (minimum 1000) |
+| `blockTasks` | `5` | Arm switch threshold in completed root tasks (minimum 0; `0` disables the task threshold) |
 | `startArm` | `"A"` | First arm (`"A"` or `"B"`) |
 | `manageProjectConfig` | `true` | Manage `<project>/.opencode/opencode.jsonc` |
-| `promptPreviewChars` | `60` | Characters of the user prompt kept in logs/report (`0` = none) |
+| `promptPreviewChars` | `0` | Characters of the user prompt kept in logs/report (`0` = none; maximum 300) |
+| `paused` | `false` | Pause measurements without changing the arm or project config |
 
-Work as usual, one task per new session. The first sessions run in arm A; once the block counter reaches `blockTokens`, the next new session runs in arm B, then A again, and so on.
+Work as usual, one task per new session. The first sessions run in arm A; once the block counter reaches `blockTokens` OR `blockTasks` completed root tasks, the next new root session runs in arm B, then A again, and so on. Changing `testedPlugins` (names or versions) starts a new experiment automatically.
 
 ### Where data lives
 
@@ -99,30 +119,34 @@ Work as usual, one task per new session. The first sessions run in arm A; once t
 
 | File | Purpose |
 |---|---|
-| `report.md` | Per-arm summary, B−A delta, tasks, warnings, ready-to-copy AI analysis prompt |
+| `report.md` | Readiness, warnings, per-arm summary, B−A delta, per-model breakdown, tasks, ready-to-copy AI analysis prompt |
 | `report.json` | The same figures in machine-readable form |
-| `tasks.jsonl` | One row per finished task (user prompt → end of turn) |
-| `sessions.jsonl` | One row per known root session |
+| `tasks.jsonl` | One row per finished task (user prompt → end of turn), including `experimentId`, `freshTokens`, `quality` and reliability flags |
+| `sessions.jsonl` | One row per known root session (arm, experimentId, actual plugin check, parallel flag) |
 | `events.jsonl` | Append-only event log; state is rebuilt from it after restarts |
-| `state.json` | Current arm, block index, tokens in the block, switch count |
+| `state.json` | Current experiment, arm, block index, tokens and tasks in the block, switch count |
 
 ### Understanding the result
 
-1. Open `report.md` or run `/ab-report`.
-2. Check section 1 (warnings): too little data, arm/plugin mismatch, mixed models, project-config conflict.
-3. Copy the whole report and send it to an AI with the prompt from section 4 — or ask OpenCode: “Read `report.md` and analyze it using the prompt in section 4”.
-4. Rule of thumb: at least 3 tasks per arm for a preliminary look, 10+ similar tasks for confidence. Tasks in normal work differ, so the report shows correlation, not proof.
+1. Open the AB Lab panel or `report.md` (or run `/ab-report`).
+2. Check section 1 (warnings and limits): too little data, arm/plugin mismatch, parallel sessions, mixed models, quality not rated, project-config conflict.
+3. Look at the readiness level: 0–2 tasks per arm — insufficient; 3–9 — first observations; 10–29 — preliminary comparison; 30+ — extended sample. These are orientative tiers, not statistical significance.
+4. Copy the whole report and send it to an AI with the prompt from the last section — or ask OpenCode: “Read `report.md` and analyze it using the prompt in the report”.
+5. Token savings are not proof of benefit: days/hours of work and task quality differ. Rate the result of the latest completed task with `/ab-rate good|bad|1-5` or the panel buttons; the report shows ratings next to token metrics and explicitly says when quality is not rated.
 
 ### Rules for a clean measurement
 
 - Do not install tested plugins globally — list them only in `testedPlugins`.
-- One task per new session; do not continue a session across an arm switch (a session keeps the arm it was created with, and a mismatch is flagged in the report).
+- One task per new session; do not continue a session across an arm switch (a session keeps the arm it was created with, and a mismatch is flagged and excluded from the comparison).
+- Do not run tasks in parallel root sessions during a measurement: overlapping sessions are marked `parallel` and excluded from the clean comparison.
+- Changing the list or a version of a tested plugin starts a new experiment; old tasks stay in history.
 - If the project already has its own `.opencode/opencode.jsonc`, automatic switching is not applied (foreign file). Remove or rename it for the experiment, or set `manageProjectConfig: false`.
 - After a switch OpenCode reloads plugins — this is expected and happens between tasks.
+- `enabled: false` / `/ab-stop` / “Stop experiment” restores the managed project config to standard work (arm A); `paused` only stops recording and rotation.
 
 ## Development and tests
 
-Requirements: Node.js 20+. There is no build step: `src/index.ts` is loaded directly by the OpenCode server and imports pure logic from `src/core.mjs`.
+Requirements: Node.js 20+. There is no build step: `src/index.ts` is loaded directly by the OpenCode server and imports pure logic from `src/core.mjs`; the GUI part `gui/init.js` is plain CommonJS loaded by OpenCode Desktop (contract `1.22`). Communication goes through RPC `u-ab-lab` (`src/rpc-contract.mjs`, `src/rpc.ts`).
 
 ```sh
 git clone https://github.com/sunpole/opencode-ab-lab.git
@@ -130,19 +154,20 @@ cd opencode-ab-lab
 npm test
 ```
 
-`npm test` runs 20 deterministic tests (`node --test`): JSONC parsing, config validation, package/plugin matching, project keys, arm rotation, managed-config guard, the event reducer (tasks, subagents, tools, compactions, replay), report aggregation and warnings, and a static guard that the plugin source contains no network calls, process spawning, or `eval`, with `@opencode/plugin` as the only dependency.
+`npm test` runs 30 deterministic tests (`node --test`): JSONC parsing, config validation and new defaults, package/plugin matching, actual plugin state, project keys, experiment ids, arm rotation by tokens OR tasks, state v2 restore/reset, managed-config guard, the event reducer (tasks, subagents, tools, compactions, quality ratings, parallel flags, replay), report aggregation with exclusions, per-model breakdown, readiness tiers, quality summary, the RPC contract, GUI manifest/locale consistency, and a static guard that the plugin source contains no network calls, process spawning, or `eval`, with `@opencode/plugin` as the only dependency.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, local install helpers, and guidelines. `npm pack --dry-run` shows the package contents.
 
-Versioning: `package.json` is the single source of truth. After adding a `CHANGELOG.md` section and changing `version`, run `npm run version:sync` — it updates `src/core.mjs` (`VERSION`), the local `VERSION.txt` (if present) and the version references in this README. `npm test` runs `npm run version:check` first and fails if `package.json`, `src/core.mjs`, `CHANGELOG.md`, and `README.md` disagree; `prepublishOnly` runs `npm test` before `npm publish`.
+Versioning: `package.json` is the single source of truth. After adding a `CHANGELOG.md` section and changing `version`, run `npm run version:sync` — it updates `src/core.mjs` (`VERSION`), `gui/plugin.toml`, the local `VERSION.txt` (if present) and the version references in this README. `npm test` runs `npm run version:check` first and fails if `package.json`, `src/core.mjs`, `gui/plugin.toml`, `CHANGELOG.md`, and `README.md` disagree; `prepublishOnly` runs `npm test` before `npm publish`.
 
 ## Known validation limits
 
-- **Verified:** unit/logic tests 20/20; plugin load in OpenCode (`opencode plugin list`); a live headless `opencode run` captured `session.created`, `prompt`, `step`, `session.final` and produced `tasks.jsonl`, `report.md`, and `report.json`; GitHub install via the Desktop-bundled CLI 2.6.6 in an isolated profile; local install scripts on a temporary `XDG_CONFIG_HOME`.
-- **Not verified yet against a real optimization plugin:** an actual A↔B switch in a normal project (tested plugin loading/unloading after the managed config rewrite). Status: UNKNOWN.
-- `/ab-status` and `/ab-report` are registered by the plugin but were not exercised interactively in the TUI at release time.
-- Tasks differ in complexity and length; the report is an observational A/B comparison and includes warnings for small samples, mixed models, and arm mismatches.
-- Only the OpenCode V2 server plugin API is supported (V1 plugins are not). Internal OpenCode 2.5.x/2.6.x event names are used (`session.execution.*`, `session.step.*`, `session.inbox.enqueued`); future OpenCode releases may change them.
+- **Verified:** 30/30 deterministic tests; plugin load in OpenCode (`opencode plugin list`); RPC methods `status`, `report`, `saveConfig`, `pause` and `stopExperiment` exercised over HTTP in an isolated profile (OpenCode 2.6.6); a live headless `opencode run` captured `session.created`, `prompt`, `step`, `session.final` and produced `tasks.jsonl`, `report.md`, and `report.json`; GitHub install via the Desktop-bundled CLI 2.6.6 in an isolated profile; local install scripts on a temporary `XDG_CONFIG_HOME`.
+- **GUI panel:** the manifest, locale keys and RPC wiring are covered by automated checks; visual/interactive verification in OpenCode Desktop 2.6.6 (opening the panel, approving `server-rpc`, editing arm B, quality buttons) is to be done right after release.
+- **Not verified yet against a real optimization plugin:** an actual A↔B switch in a normal project (tested plugin loading/unloading after the managed config rewrite) — planned as a 10-minute-per-arm trial. Status: UNKNOWN.
+- `/ab-status`, `/ab-report`, `/ab-rate`, `/ab-pause`, `/ab-stop` are registered by the plugin but were not exercised interactively in the TUI at release time.
+- Tasks differ in complexity and length; the report is an observational A/B comparison and includes warnings for small samples, mixed models, invalid-arm tasks and unrated quality. It does not prove that a plugin helps or hurts.
+- Only the OpenCode V2 plugin APIs are supported (V1 plugins are not). Internal OpenCode 2.5.x/2.6.x event names are used (`session.execution.*`, `session.step.*`, `session.inbox.enqueued`); future OpenCode releases may change them.
 
 ## Contributing, credits, license
 
@@ -155,24 +180,24 @@ Versioning: `package.json` is the single source of truth. After adding a `CHANGE
 
 # AB Lab (русский)
 
-**Неофициальный серверный плагин для OpenCode V2** (`opencode-ab-lab`) — во время обычной работы автоматически сравнивает режим без плагинов оптимизации (плечо A) и с ними (плечо B), пишет локальные логи и простой отчёт для ИИ-анализа. Плагин работает в сервере OpenCode, который обслуживает OpenCode Desktop; CLI OpenCode, подключённый к этому серверу, тоже его загружает. OpenCode и OpenCode Desktop развивает команда OpenCode ([opencode.ai](https://opencode.ai)); это неофициальный общественный плагин, не связанный с командой OpenCode и не одобренный ею.
+**Неофициальный серверный + GUI-плагин для OpenCode V2 / OpenCode Desktop** (`opencode-ab-lab`) — во время обычной работы автоматически сравнивает режим без плагинов оптимизации (плечо A) и с ними (плечо B), пишет локальные логи и отчёт для ИИ-анализа. Серверная часть работает в сервере OpenCode, который обслуживает OpenCode Desktop (CLI OpenCode, подключённый к этому серверу, тоже его загружает); GUI-часть добавляет индикатор и боковую панель в OpenCode Desktop. OpenCode и OpenCode Desktop развивает команда OpenCode ([opencode.ai](https://opencode.ai)); это неофициальный общественный плагин, не связанный с командой OpenCode и не одобренный ею.
 
-**Состояние:** публичный репозиторий, версия 0.1.1, лицензия MIT. Пакет опубликован в npm: [`opencode-ab-lab@0.1.1`](https://www.npmjs.com/package/opencode-ab-lab). Автотесты: 20/20 проходят (`npm test`). Приём событий и сборка отчёта проверены живым headless-сеансом OpenCode; полное переключение плеч A↔B с настоящим плагином оптимизации и команды `/ab-status` / `/ab-report` в интерактивном TUI ещё не проверялись (см. «Известные ограничения проверки»).
+**Состояние:** публичный репозиторий, версия 0.2.0, лицензия MIT. Пакет опубликован в npm: [`opencode-ab-lab@0.2.0`](https://www.npmjs.com/package/opencode-ab-lab). Автотесты: 30/30 проходят (`npm test`). Версия 0.2.0 добавляет GUI-панель OpenCode Desktop (contract `1.22`) и усиливает измерительное ядро (эксперименты, исключение недостоверных задач, порог по задачам, оценка качества). Полное переключение A↔B с настоящим плагином оптимизации и интерактивные проверки в Desktop/TUI ещё предстоит проверить вручную (см. «Известные ограничения проверки»).
 
 ## Быстрая установка
 
 ### 1. Из npm или GitHub
 
-Нужен OpenCode 2.6.6+ и его встроенный CLI (серверный plugin API 2.5+):
+Нужен OpenCode Desktop 2.6.6+ для GUI-панели (GUI-контракт `1.22`) и OpenCode 2.6.6+ с серверным plugin API 2.5+ для серверной части:
 
 ```sh
-opencode plugin add opencode-ab-lab@0.1.1     # из npm
+opencode plugin add opencode-ab-lab@0.2.0     # из npm
 opencode plugin add github:sunpole/opencode-ab-lab   # или напрямую с GitHub
 ```
 
-Закрепить версию: `opencode plugin add github:sunpole/opencode-ab-lab#v0.1.1`.
+Закрепить версию: `opencode plugin add github:sunpole/opencode-ab-lab#v0.2.0`.
 
-Проверьте, что плагин активен: `opencode plugin list` должен показать `u-ab-lab`. OpenCode перезагружает плагины автоматически; при необходимости используйте `/reload` или `opencode service restart`.
+Проверьте, что плагин активен: `opencode plugin list` должен показать `u-ab-lab`. OpenCode перезагружает плагины автоматически; при необходимости используйте `/reload` или `opencode service restart`. При первом запуске OpenCode Desktop попросит подтвердить GUI-часть — она запрашивает только capability `server-rpc` (без сети). Индикатор `AB Lab · A · 30%` появится в заголовке сессии; клик по нему или команда `AB Lab` открывает боковую панель.
 
 > Если `opencode plugin add` пишет «Plugin package has no server, GUI, or TUI entrypoint» или другую ошибку пакета, значит ваш CLI `opencode` старее 2.6.6. Используйте CLI из комплекта OpenCode Desktop 2.6.6+ (в Windows: `%LOCALAPPDATA%\Programs\ai.opencode.desktop\opencode-cli.exe`) или способ 2.
 
@@ -190,7 +215,7 @@ cd opencode-ab-lab
 sh scripts/install.sh        # macOS / Linux
 ```
 
-Скрипт копирует **весь пакет** (`package.json`, `src/`, `examples/`, `README.md`, `CHANGELOG.md`, `LICENSE`, `CREDITS.md`, `CONTRIBUTING.md`) в `~/.config/opencode/plugins/opencode-ab-lab` (в Windows — `%USERPROFILE%\.config\opencode\plugins\opencode-ab-lab`), откуда OpenCode подхватывает папки-плагины автоматически. Повторный запуск заменяет установленную копию начисто. Удаление: `-Uninstall` (PowerShell) или `--uninstall` (sh). Если плагин уже был добавлен через `opencode plugin add` или путь в `plugins`, сначала уберите ту запись, чтобы плагин не загружался дважды.
+Скрипт копирует **весь пакет** (`package.json`, `src/`, `gui/`, `examples/`, `README.md`, `CHANGELOG.md`, `LICENSE`, `CREDITS.md`, `CONTRIBUTING.md`) в `~/.config/opencode/plugins/opencode-ab-lab` (в Windows — `%USERPROFILE%\.config\opencode\plugins\opencode-ab-lab`), откуда OpenCode подхватывает папки-плагины автоматически. Повторный запуск заменяет установленную копию начисто. Удаление: `-Uninstall` (PowerShell) или `--uninstall` (sh). Если плагин уже был добавлен через `opencode plugin add` или путь в `plugins`, сначала уберите ту запись, чтобы плагин не загружался дважды.
 
 ### 3. Попробовать без установки
 
@@ -206,21 +231,38 @@ sh scripts/install.sh        # macOS / Linux
 
 Путь должен указывать на папку плагина (не на отдельный файл). Чтобы удалить — уберите запись.
 
+## Интерфейс (OpenCode Desktop, contract 1.22)
+
+GUI-часть (`gui/`) общается с серверной частью только через RPC (`id: u-ab-lab`, `RPC_VERSION = 1`) и запрашивает единственную capability `server-rpc`.
+
+- **Индикатор в заголовке сессии:** `AB Lab · A · 30%` — текущее плечо и прогресс блока; красный `!` означает, что фактически загруженные плагины не совпадают с плечом. Клик открывает панель.
+- **Боковая панель «AB Lab»:**
+  - **Сейчас:** следующее плечо (A — стандартная работа без проверяемых плагинов; B — стандартная работа + проверяемые плагины), фактическое состояние плагинов (совпадает / НЕ совпадает / не удалось проверить), номер эксперимента, прогресс блока по токенам **и** задачам, число переключений, время последнего события, статус сбора.
+  - **Настройки эксперимента:** список проверяемых плагинов для плеча B (по одной npm-спецификации в строке или через запятую, например `@tarquinen/opencode-dcp@3.2.2` и `opencode-dcp@2.0.6`), `blockTokens`, `blockTasks`, стартовое плечо; сохранение записывает `.opencode/ab-lab.jsonc` через RPC (атомарно, с резервной копией `.bak`). Изменение списка или версии плагина начинает новый эксперимент.
+  - **Управление:** пауза/продолжить измерения (`paused`), остановка эксперимента с подтверждением (возвращает управляемый проектный конфиг в стандартную работу, плечо A), пересборка отчёта, запуск сбора после остановки. Принудительное переключение A↔B — только в разделе **«Диагностика»**.
+  - **Результат:** таблица A vs B (задачи, токенов/задачу, свежих токенов/задачу, кэш-чтение/задачу, время/задачу, ошибок/задачу, оценено good/bad), уровень готовности данных, разбивка по моделям, исключённые задачи, предупреждения, кнопки оценки последней завершённой задачи (хорошо/плохо), копирование полного отчёта с промтом для ИИ и просмотр `report.md`.
+- **Автоматического вердикта «помогает/мешает» нет:** панель показывает цифры, предупреждения и уровень готовности данных; вывод остаётся за тобой или ИИ-анализом отчёта.
+- Панель работает в окне OpenCode Desktop для проекта активной сессии; серверная часть продолжает работать и без GUI (команды и файлы ниже).
+
 ## Возможности
 
-- **Автоматические плечи A/B:** A — без проверяемых плагинов, B — с `testedPlugins` из `.opencode/ab-lab.jsonc`. Каждая новая корневая сессия получает текущее плечо; токены каждого шага (включая субагентов) прибавляются к счётчику блока. Перед началом новой корневой сессии, если счётчик достиг `blockTokens` (по умолчанию 150 000), плечо переключается A↔B и управляемый проектный конфиг переписывается. Текущая сессия плечо посреди работы не меняет.
-- **Управляемый проектный конфиг:** только `<проект>/.opencode/opencode.jsonc` с меткой `AB-LAB MANAGED FILE (opencode-ab-lab)` (плечо A → `"plugins": []`, плечо B → список проверяемых плагинов). Чужой проектный конфиг не перезаписывается: плагин переходит в режим наблюдения и пишет предупреждение в отчёт.
+- **Автоматические плечи A/B:** A — стандартная работа без проверяемых плагинов, B — стандартная работа + `testedPlugins` из `.opencode/ab-lab.jsonc`. Каждая новая корневая сессия получает текущее плечо; токены каждого шага (включая субагентов) прибавляются к счётчику блока. Перед началом новой корневой сессии, если счётчик достиг `blockTokens` (по умолчанию 150 000) **или** `blockTasks` (по умолчанию 5 завершённых задач), плечо переключается A↔B и управляемый проектный конфиг переписывается. Текущая сессия плечо посреди работы не меняет.
+- **Эксперименты изолированы:** `experimentId` — отпечаток точных спецификаций `testedPlugins`. Изменение списка или версии плагина начинает новый эксперимент; старые задачи остаются в истории и не смешиваются с новым сравнением.
+- **Управляемый проектный конфиг:** только `<проект>/.opencode/opencode.jsonc` с меткой `AB-LAB MANAGED FILE (opencode-ab-lab)` (плечо A → `"plugins": []`, плечо B → список проверяемых плагинов). Чужой проектный конфиг не перезаписывается: плагин переходит в режим наблюдения и пишет предупреждение в отчёт. Запись атомарная, с резервной копией `.bak` и проверкой чтением после записи.
 - **По умолчанию — только наблюдение:** без `.opencode/ab-lab.jsonc` (или с пустым `testedPlugins`) плечи не переключаются и файлы проекта не изменяются; плагин собирает базовый замер (плечо A).
-- **Метрики по задачам и сессиям:** `input`, `output`, `reasoning`, `cache.read`, `cache.write`, стоимость, задержки, шаги, шаги и токены субагентов, вызовы инструментов и размер их вывода, ошибки шагов и инструментов, компакции, aux-расходы (заголовок/компакция).
-- **Сверка плеча:** на первом запросе сессии плагин сравнивает назначенное плечо с фактически активными плагинами (`ctx.plugin.list()`) и помечает несовпадение в отчёте.
-- **Отчёт для ИИ:** `report.md` со сводкой по плечам, разницей B−A, таблицей задач, предупреждениями и готовым запросом для ИИ-анализа; плюс `report.json`, `tasks.jsonl`, `sessions.jsonl`, `events.jsonl`, `state.json`.
-- **Команды:** `/ab-status` (плечо, прогресс блока, число замеров, путь к данным) и `/ab-report` (пересобрать отчёт и показать краткий итог).
-- **Приватность и безопасность:** ноль сетевых вызовов, одна runtime-зависимость (`@opencode/plugin`), тексты ответов и содержимое инструментов не сохраняются, от запроса пользователя — только `promptPreviewChars` символов (по умолчанию 60, `0` — отключить).
-- **Устойчивость к перезагрузкам:** состояние и задачи восстанавливаются из журнала `events.jsonl`.
+- **Метрики по задачам и сессиям:** `input`, `output`, `reasoning`, `cache.read`, `cache.write`, стоимость, задержки, шаги, шаги и токены субагентов, вызовы инструментов и размер их вывода, ошибки шагов и инструментов, компакции, aux-расходы (заголовок/компакция). Свежие токены (`input+output+reasoning`) показываются отдельно от токенов кэша.
+- **Фильтры достоверности:** на первом запросе сессии плагин сравнивает назначенное плечо с фактически активными плагинами (`ctx.plugin.list()`). Задачи с несовпадением плеча, с невыполненной проверкой и из пересекающихся параллельных корневых сессий помечаются и исключаются из сравнения B−A; основная сводка B−A считается только по моделям, представленным в обоих плечах (разбивка по моделям входит в отчёт).
+- **Уровни готовности (ориентиры, не статистическая значимость):** 0–2 задачи на плечо — недостаточно данных; 3–9 — первые наблюдения; 10–29 — предварительное сравнение; 30+ — расширенная выборка. Три задачи на плечо — только проверка работоспособности механики.
+- **Оценка качества:** `/ab-rate good|bad|1-5` или кнопки в панели оценивают последнюю завершённую задачу; оценка хранится в `tasks.jsonl` (`quality`) и показывается рядом с метриками токенов. Без оценок отчёт и панель явно пишут «качество выполнения задач не оценено».
+- **Пауза ≠ остановка:** `paused: true` (`/ab-pause`, панель) останавливает запись и ротацию, не трогая плечо и проектный конфиг; остановка (`enabled: false`, `/ab-stop`, панель) прекращает сбор и возвращает управляемый проектный конфиг в стандартную работу (плечо A, без проверяемых плагинов).
+- **Отчёт для ИИ:** `report.md` с готовностью данных, предупреждениями, сводкой по плечам, разницей B−A, разбивкой по моделям, таблицей задач с качеством и готовым запросом для ИИ-анализа; плюс `report.json`, `tasks.jsonl`, `sessions.jsonl`, `events.jsonl`, `state.json`.
+- **Команды:** `/ab-status`, `/ab-report`, `/ab-rate good|bad|1-5`, `/ab-pause`, `/ab-stop`.
+- **Приватность и безопасность:** ноль сетевых вызовов, одна runtime-зависимость (`@opencode/plugin`), тексты ответов и содержимое инструментов не сохраняются, `promptPreviewChars` по умолчанию `0` (превью запросов не хранятся; явно заданное старое значение сохраняется).
+- **Устойчивость к перезагрузкам:** состояние и задачи восстанавливаются из журнала `events.jsonl`; запись состояния, управляемого и пользовательского конфигов — последовательная и атомарная.
 
 ## Требования
 
-- OpenCode V2 с серверным plugin API 2.5+ (проверено: CLI OpenCode 2.5.1 с сервером 2.6.6 и установка из GitHub через встроенный CLI 2.6.6 из OpenCode Desktop).
+- OpenCode Desktop 2.6.6+ (GUI-контракт плагинов `1.22`) для панели; OpenCode 2.6.6+ с серверным plugin API 2.5+ для серверной части (проверено встроенным CLI 2.6.6 из OpenCode Desktop).
 - Windows, macOS или Linux. Node.js 20+ нужен только для тестов и `npm pack`.
 - Проверяемый плагин оптимизации — на ваш выбор и не обязателен; AB Lab сам плагины не устанавливает.
 
@@ -231,22 +273,25 @@ sh scripts/install.sh        # macOS / Linux
 ```jsonc
 {
   // Проверяемые плагины оптимизации для плеча B (с версией). Глобально их ставить НЕ нужно.
-  "testedPlugins": ["@tarquinen/opencode-dcp@3.2.2"],
+  "testedPlugins": ["@tarquinen/opencode-dcp@3.2.2", "opencode-dcp@2.0.6"],
   "blockTokens": 150000,
+  "blockTasks": 5,
   "startArm": "A"
 }
 ```
 
 | Ключ | По умолчанию | Смысл |
 |---|---|---|
-| `enabled` | `true` | Выключить плагин в этом проекте |
+| `enabled` | `true` | Выключить плагин в этом проекте; `false` возвращает управляемый проектный конфиг в плечо A |
 | `testedPlugins` | `[]` | Плагины оптимизации для плеча B (пакет с версией). Пусто — только наблюдение |
 | `blockTokens` | `150000` | Порог переключения плеча в токенах (минимум 1000) |
+| `blockTasks` | `5` | Порог переключения плеча по завершённым корневым задачам (минимум 0; `0` — выключить) |
 | `startArm` | `"A"` | Первое плечо (`"A"` или `"B"`) |
 | `manageProjectConfig` | `true` | Управлять `<проект>/.opencode/opencode.jsonc` |
-| `promptPreviewChars` | `60` | Сколько символов запроса хранить в логах/отчёте (`0` — не хранить) |
+| `promptPreviewChars` | `0` | Сколько символов запроса хранить в логах/отчёте (`0` — не хранить; максимум 300) |
+| `paused` | `false` | Пауза измерений: плечо и проектный конфиг не меняются |
 
-Работайте как обычно: одна задача — новая сессия. Первые сессии идут в плече A; когда счётчик блока достигнет `blockTokens`, следующая новая сессия пойдёт в плече B, затем снова A и так далее.
+Работайте как обычно: одна задача — новая сессия. Первые сессии идут в плече A; когда счётчик блока достигнет `blockTokens` ИЛИ `blockTasks` завершённых корневых задач, следующая новая корневая сессия пойдёт в плече B, затем снова A и так далее. Изменение `testedPlugins` (имён или версий) автоматически начинает новый эксперимент.
 
 ### Где лежат данные
 
@@ -254,30 +299,34 @@ sh scripts/install.sh        # macOS / Linux
 
 | Файл | Назначение |
 |---|---|
-| `report.md` | Сводка по плечам, разница B−A, задачи, предупреждения, готовый запрос для ИИ-анализа |
+| `report.md` | Готовность данных, предупреждения, сводка по плечам, разница B−A, разбивка по моделям, задачи, готовый запрос для ИИ-анализа |
 | `report.json` | Те же цифры машинно |
-| `tasks.jsonl` | По строке на завершённую задачу (запрос пользователя → конец хода) |
-| `sessions.jsonl` | По строке на известную корневую сессию |
+| `tasks.jsonl` | По строке на завершённую задачу (запрос пользователя → конец хода), включая `experimentId`, `freshTokens`, `quality` и флаги достоверности |
+| `sessions.jsonl` | По строке на известную корневую сессию (плечо, experimentId, проверка фактических плагинов, флаг parallel) |
 | `events.jsonl` | Журнал событий; по нему состояние восстанавливается после перезапуска |
-| `state.json` | Текущее плечо, номер блока, токены в блоке, число переключений |
+| `state.json` | Текущий эксперимент, плечо, номер блока, токены и задачи в блоке, число переключений |
 
 ### Как понять результат
 
-1. Откройте `report.md` или выполните `/ab-report`.
-2. Проверьте раздел 1 (предупреждения): мало данных, несовпадение плеча и плагинов, разные модели, конфликт конфига.
-3. Скопируйте отчёт целиком и отправьте ИИ текст из раздела 4 — или напишите в OpenCode: «Прочитай `report.md` и проанализируй по запросу из раздела 4».
-4. Ориентир: для предварительного взгляда нужно хотя бы по 3 задачи на плечо, для уверенности — по 10+ однотипных задач. Задачи в обычной работе разные, поэтому отчёт показывает корреляцию, а не строгое доказательство.
+1. Откройте панель AB Lab или `report.md` (или выполните `/ab-report`).
+2. Проверьте раздел 1 (предупреждения и ограничения): мало данных, несовпадение плеча и плагинов, параллельные сессии, разные модели, качество не оценено, конфликт конфига.
+3. Посмотрите уровень готовности: 0–2 задачи на плечо — недостаточно; 3–9 — первые наблюдения; 10–29 — предварительное сравнение; 30+ — расширенная выборка. Это ориентиры по числу задач, а не статистическая значимость.
+4. Скопируйте отчёт целиком и отправьте ИИ текст из последнего раздела — или напишите в OpenCode: «Прочитай `report.md` и проанализируй по запросу из отчёта».
+5. Экономия токенов сама по себе не доказывает пользу: задачи различаются по сложности, а качество результата надо оценивать отдельно. Оцените последнюю завершённую задачу командой `/ab-rate good|bad|1-5` или кнопками в панели — оценки появятся в отчёте рядом с метриками токенов, а без них отчёт и панель явно пишут «качество не оценено».
 
 ### Правила честного замера
 
 - Не устанавливайте проверяемые плагины глобально — только указывайте их в `testedPlugins`.
-- Одна задача — новая сессия; не продолжайте сессию после смены плеча (сессия остаётся в том плече, в котором создана, а несовпадение попадёт в предупреждения отчёта).
+- Одна задача — новая сессия; не продолжайте сессию после смены плеча (сессия остаётся в том плече, в котором создана, а несовпадение помечается и исключается из сравнения).
+- Не запускайте задачи в параллельных корневых сессиях во время замера: пересекающиеся сессии помечаются `parallel` и исключаются из чистого сравнения.
+- Изменение списка или версии проверяемого плагина начинает новый эксперимент; старые задачи остаются в истории.
 - Если в проекте уже есть свой `.opencode/opencode.jsonc`, автоматическое переключение не сработает (чужой файл). Уберите/переименуйте его на время замера или задайте `manageProjectConfig: false`.
 - После переключения OpenCode перезагружает плагины — это ожидаемо и происходит между задачами.
+- `enabled: false` / `/ab-stop` / «Остановить эксперимент» возвращают управляемый проектный конфиг в стандартную работу (плечо A); `paused` только останавливает запись и ротацию.
 
 ## Разработка и тесты
 
-Нужен Node.js 20+. Шага сборки нет: `src/index.ts` загружается сервером OpenCode напрямую и импортирует чистую логику из `src/core.mjs`.
+Нужен Node.js 20+. Шага сборки нет: `src/index.ts` загружается сервером OpenCode напрямую и импортирует чистую логику из `src/core.mjs`; GUI-часть `gui/init.js` — обычный CommonJS, загружаемый OpenCode Desktop (contract `1.22`). Связь — через RPC `u-ab-lab` (`src/rpc-contract.mjs`, `src/rpc.ts`).
 
 ```sh
 git clone https://github.com/sunpole/opencode-ab-lab.git
@@ -285,19 +334,20 @@ cd opencode-ab-lab
 npm test
 ```
 
-`npm test` запускает 20 детерминированных тестов (`node --test`): разбор JSONC, проверка конфига, сопоставление пакетов и плагинов, ключи проектов, переключение плеч, защита управляемого конфига, свёртка событий (задачи, субагенты, инструменты, компакции, replay), сборка отчёта и предупреждения, а также статическая проверка, что в исходниках плагина нет сетевых вызовов, запуска процессов и `eval`, а единственная зависимость — `@opencode/plugin`.
+`npm test` запускает 30 детерминированных тестов (`node --test`): разбор JSONC, проверка конфига и новых значений по умолчанию, сопоставление пакетов и плагинов, фактическое состояние плагинов, ключи проектов, идентификаторы экспериментов, переключение плеч по токенам ИЛИ задачам, восстановление/сброс состояния v2, защита управляемого конфига, свёртка событий (задачи, субагенты, инструменты, компакции, оценки качества, флаги parallel, replay), сборка отчёта с исключениями, разбивка по моделям, уровни готовности, сводка качества, RPC-контракт, согласованность GUI-манифеста и локалей, а также статическая проверка, что в исходниках плагина нет сетевых вызовов, запуска процессов и `eval`, а единственная зависимость — `@opencode/plugin`.
 
 Структура проекта, локальные скрипты установки и правила — в [CONTRIBUTING.md](CONTRIBUTING.md). Состав пакета показывает `npm pack --dry-run`.
 
-Версионирование: единственный источник — `package.json`. После добавления раздела в `CHANGELOG.md` и изменения `version` выполните `npm run version:sync` — скрипт обновит `src/core.mjs` (`VERSION`), локальный `VERSION.txt` (если есть) и ссылки на версию в `README.md`. `npm test` сначала запускает `npm run version:check` и падает при расхождении `package.json`, `src/core.mjs`, `CHANGELOG.md` и `README.md`; `prepublishOnly` запускает `npm test` перед `npm publish`.
+Версионирование: единственный источник — `package.json`. После добавления раздела в `CHANGELOG.md` и изменения `version` выполните `npm run version:sync` — скрипт обновит `src/core.mjs` (`VERSION`), `gui/plugin.toml`, локальный `VERSION.txt` (если есть) и ссылки на версию в `README.md`. `npm test` сначала запускает `npm run version:check` и падает при расхождении `package.json`, `src/core.mjs`, `gui/plugin.toml`, `CHANGELOG.md` и `README.md`; `prepublishOnly` запускает `npm test` перед `npm publish`.
 
 ## Известные ограничения проверки
 
-- **Проверено:** тесты логики 20/20; загрузка плагина в OpenCode (`opencode plugin list`); живой headless-прогон `opencode run` записал `session.created`, `prompt`, `step`, `session.final` и создал `tasks.jsonl`, `report.md`, `report.json`; установка из GitHub через встроенный CLI 2.6.6 из OpenCode Desktop в изолированном профиле; локальные скрипты установки на временном `XDG_CONFIG_HOME`.
-- **Ещё не проверено с настоящим плагином оптимизации:** реальное переключение A↔B в обычном проекте (загрузка/выгрузка проверяемого плагина после перезаписи управляемого конфига). Статус: UNKNOWN.
-- Команды `/ab-status` и `/ab-report` зарегистрированы плагином, но на момент выпуска не нажимались в интерактивном TUI.
-- Задачи различаются по сложности и длине; отчёт — наблюдательное сравнение A/B с предупреждениями о малой выборке, разных моделях и несовпадении плеча.
-- Поддерживается только серверный plugin API OpenCode V2 (плагины V1 не подходят). Используются внутренние имена событий OpenCode 2.5.x/2.6.x (`session.execution.*`, `session.step.*`, `session.inbox.enqueued`); в будущих выпусках OpenCode они могут измениться.
+- **Проверено:** 30/30 детерминированных тестов; загрузка плагина в OpenCode (`opencode plugin list`); RPC-методы `status`, `report`, `saveConfig`, `pause`, `stopExperiment` проверены по HTTP в изолированном профиле (OpenCode 2.6.6); живой headless-прогон `opencode run` записал `session.created`, `prompt`, `step`, `session.final` и создал `tasks.jsonl`, `report.md`, `report.json`; установка из GitHub через встроенный CLI 2.6.6 из OpenCode Desktop в изолированном профиле; локальные скрипты установки на временном `XDG_CONFIG_HOME`.
+- **GUI-панель:** манифест, ключи локалей и RPC-связка покрыты автотестами; визуальная/интерактивная проверка в OpenCode Desktop 2.6.6 (открытие панели, подтверждение `server-rpc`, редактирование плеча B, кнопки оценки) — сразу после релиза.
+- **Ещё не проверено с настоящим плагином оптимизации:** реальное переключение A↔B в обычном проекте (загрузка/выгрузка проверяемого плагина после перезаписи управляемого конфига) — запланирован тестовый прогон по 10 минут на плечо. Статус: UNKNOWN.
+- Команды `/ab-status`, `/ab-report`, `/ab-rate`, `/ab-pause`, `/ab-stop` зарегистрированы плагином, но на момент выпуска не нажимались в интерактивном TUI.
+- Задачи различаются по сложности и длине; отчёт — наблюдательное сравнение A/B с предупреждениями о малой выборке, разных моделях, недостоверных задачах и неоценённом качестве. Он не доказывает, что плагин помогает или мешает.
+- Поддерживается только plugin API OpenCode V2 (плагины V1 не подходят). Используются внутренние имена событий OpenCode 2.5.x/2.6.x (`session.execution.*`, `session.step.*`, `session.inbox.enqueued`); в будущих выпусках OpenCode они могут измениться.
 
 ## Участие, лицензия, благодарности
 

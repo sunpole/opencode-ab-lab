@@ -34,6 +34,9 @@ fi
 rm -rf "$DEST"
 mkdir -p "$DEST"
 cp -R "$ROOT/src" "$DEST/src"
+if [ -d "$ROOT/gui" ]; then
+    cp -R "$ROOT/gui" "$DEST/gui"
+fi
 if [ -d "$ROOT/examples" ]; then
     cp -R "$ROOT/examples" "$DEST/examples"
 fi

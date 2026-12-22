@@ -3,19 +3,20 @@
 ## Current state (2026-12-22)
 
 - Public GitHub repository: <https://github.com/sunpole/opencode-ab-lab> (`main`, MIT License).
-- Releases/tags: `v0.1.0` (first public release) and `v0.1.1` (single-source versioning and npm publication).
-- npm package: [`opencode-ab-lab@0.1.1`](https://www.npmjs.com/package/opencode-ab-lab) (public, `latest`; `0.1.1` is the first npm release, installed and verified in a clean isolated profile: `u-ab-lab 0.1.1`).
-- Install with an `opencode` CLI 2.6.6+: `opencode plugin add opencode-ab-lab@0.1.1` (npm) or `opencode plugin add github:sunpole/opencode-ab-lab` (GitHub; pin `#v0.1.1`).
-- Local install scripts: `scripts/install.ps1` (Windows) and `scripts/install.sh` (macOS/Linux) copy the whole package to `~/.config/opencode/plugins/opencode-ab-lab` (`%USERPROFILE%\.config\opencode\plugins\opencode-ab-lab` on Windows); verified on a temporary `XDG_CONFIG_HOME`.
-- Plugin id in OpenCode: `u-ab-lab` (`opencode plugin list`).
-- Verified: `npm test` 20/20 (+ version check), `npm pack --dry-run` (10 files, no internal notes), GitHub install (`github:sunpole/opencode-ab-lab#v0.1.1`) and npm install (`opencode-ab-lab@0.1.1`) in clean isolated profiles via CLI 2.6.6, install scripts on a temporary `XDG_CONFIG_HOME`.
+- Releases/tags: `v0.1.0`, `v0.1.1` (single-source versioning and first npm release), `v0.2.0` (GUI panel for OpenCode Desktop + hardened measurement core).
+- npm package: [`opencode-ab-lab@0.2.0`](https://www.npmjs.com/package/opencode-ab-lab) (public, `latest` after the owner runs the 2FA `npm publish`; `0.1.1` was the first npm release).
+- Install with an `opencode` CLI 2.6.6+: `opencode plugin add opencode-ab-lab@0.2.0` (npm) or `opencode plugin add github:sunpole/opencode-ab-lab` (GitHub; pin `#v0.2.0`).
+- Local install scripts: `scripts/install.ps1` (Windows) and `scripts/install.sh` (macOS/Linux) copy the whole package (including `gui/`) to `~/.config/opencode/plugins/opencode-ab-lab` (`%USERPROFILE%\.config\opencode\plugins\opencode-ab-lab` on Windows).
+- Plugin id in OpenCode: `u-ab-lab` (`opencode plugin list`); GUI plugin id: `ab-lab` (contract `1.22`, capability `server-rpc`); RPC id: `u-ab-lab` (`RPC_VERSION = 1`).
+- Verified for 0.2.0: `npm test` 30/30 (+ version check); `npm pack --dry-run`; plugin load from a local path in an isolated profile (OpenCode 2.6.6); RPC `status`, `report`, `saveConfig`, `pause`, `stopExperiment` over HTTP in an isolated profile.
+- Installed and verified from npm for the previous release: `0.1.1` (clean isolated profile, `u-ab-lab 0.1.1`).
 
 ## Version source of truth
 
 `package.json` `version` is the single source of truth. `scripts/sync-version.mjs`:
 
-- `npm run version:sync` — validates the top `CHANGELOG.md` section and writes the version to `src/core.mjs` (`export const VERSION = "..."`), the local `VERSION.txt` (if present) and the version references in `README.md` (`opencode-ab-lab@X.Y.Z`, `#vX.Y.Z`, status lines);
-- `npm run version:check` — read-only check; runs first in `npm test` and in `prepublishOnly`, so `npm publish` is blocked if `package.json`, `src/core.mjs`, `CHANGELOG.md`, and `README.md` disagree.
+- `npm run version:sync` — validates the top `CHANGELOG.md` section and writes the version to `src/core.mjs` (`export const VERSION = "..."`), `gui/plugin.toml` (`version = "..."`), the local `VERSION.txt` (if present) and the version references in `README.md` (`opencode-ab-lab@X.Y.Z`, `#vX.Y.Z`, status lines);
+- `npm run version:check` — read-only check; runs first in `npm test` and in `prepublishOnly`, so `npm publish` is blocked if `package.json`, `src/core.mjs`, `gui/plugin.toml`, `CHANGELOG.md`, and `README.md` disagree.
 
 Release tags must be `v<version>` and match `package.json` (`version`).
 
@@ -23,13 +24,14 @@ Release tags must be `v<version>` and match `package.json` (`version`).
 
 - Publishing requires 2FA / one-time password confirmation in the browser; the account owner runs `npm publish --access public` interactively.
 - For a brand-new package name npm may briefly show a `0.0.0-stage` placeholder ("Temporary package placeholder for staged publishing") while the real version is being processed. Wait for `npm view opencode-ab-lab version` to return the real version; do not unpublish the placeholder.
-- The README inside an already published version cannot be changed without publishing a new version; `0.1.1` is the first npm release and already contains the current README.
+- The README inside an already published version cannot be changed without publishing a new version; update README/PUBLISHING on `main` and include the corrections in the next release.
 
 ## Open checks (still relevant for validation claims)
 
-- [ ] Real A/B validation: run at least one full arm switch A↔B with a real optimization plugin (for example context pruning or shell-output filtering), ≥ 3 tasks per arm, and attach an anonymized `report.md`; record whether the tested plugin was actually active in arm B and absent in arm A.
-- [ ] Exercise `/ab-status` and `/ab-report` interactively in the OpenCode TUI.
-- [ ] Confirm compatibility with the then-current OpenCode release and server plugin API on each release.
+- [ ] GUI panel in OpenCode Desktop 2.6.6: approve the GUI part (capability `server-rpc`), open the panel from the header indicator, add tested plugins for arm B and save, pause/resume, rate the latest task, copy the report, check the offline/error state.
+- [ ] Real A/B validation: a 10-minute trial per arm with real optimization plugins (for example `@tarquinen/opencode-dcp@3.2.2` and/or `opencode-dcp@2.0.6`), ≥ 3 tasks per arm, confirm that the tested plugin is actually active in arm B and absent in arm A and that switching A↔B works at a new root session; attach an anonymized `report.md`.
+- [ ] Exercise `/ab-status`, `/ab-report`, `/ab-rate`, `/ab-pause`, `/ab-stop` interactively in the OpenCode TUI.
+- [ ] Confirm compatibility with the then-current OpenCode Desktop release and server plugin API / GUI contract on each release.
 
 ## Release steps
 
@@ -39,5 +41,5 @@ Release tags must be `v<version>` and match `package.json` (`version`).
 4. Run `npm test` and `npm pack --dry-run`.
 5. Commit, push `main`, create an annotated tag `vX.Y.Z`, push the tag, and create a GitHub Release with `-R sunpole/opencode-ab-lab --verify-tag` (`gh release create ... -F notes.md`).
 6. From a 2FA-authenticated terminal in the repository folder: `npm publish --access public` (`prepublishOnly` runs `npm test`).
-7. Verify `npm view opencode-ab-lab version`, `npm dist-tag ls opencode-ab-lab`, and install the exact version in a clean OpenCode profile (`opencode plugin add opencode-ab-lab@X.Y.Z`; `opencode plugin list` should show `u-ab-lab`).
+7. Verify `npm view opencode-ab-lab version`, `npm dist-tag ls opencode-ab-lab`, and install the exact version in a clean OpenCode profile (`opencode plugin add opencode-ab-lab@X.Y.Z`; `opencode plugin list` should show `u-ab-lab`; check that the GUI part loads).
 8. Update the "Current state" section of this file.

@@ -1,0 +1,8 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "ab-lab"
+name = "AB Lab"
+version = "0.2.0"
+contract = "1.22"
+description = "A/B замер плагинов оптимизации OpenCode: плечи A и B, прогресс блока, результат и отчёт"
+entry = "init.js"
+capabilities = ["server-rpc"]

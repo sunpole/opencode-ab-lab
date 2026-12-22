@@ -1,7 +1,7 @@
 {
   "name": "opencode-ab-lab",
-  "version": "0.1.1",
-  "description": "OpenCode V2 server plugin for the OpenCode Desktop shell: automatic A/B measurement of optimization plugins with local logs and an AI-readable report",
+  "version": "0.2.0",
+  "description": "OpenCode V2 server + GUI plugin for the OpenCode Desktop shell: automatic A/B measurement of optimization plugins with local logs and an AI-readable report",
   "license": "MIT",
   "author": "Anton Mahomedov (sunpole) (https://github.com/sunpole)",
   "repository": {
@@ -14,10 +14,13 @@
   },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./gui-experimental": "./gui/plugin.toml",
+    "./rpc": "./src/rpc.ts"
   },
   "files": [
     "src",
+    "gui",
     "examples",
     "LICENSE",
     "CREDITS.md",
