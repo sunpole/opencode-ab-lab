@@ -94,6 +94,13 @@ function createContext(projectDir, stateDir, bus, extra = {}) {
     location: { directory: projectDir },
     options: { stateDir },
     plugin: { list: async () => [] },
+    tool: {
+      hook: async (name, callback) => {
+        extra.toolHooks = extra.toolHooks || {}
+        extra.toolHooks[name] = callback
+        return { dispose: async () => {} }
+      },
+    },
     event: { subscribe: (options) => bus.subscribe(options) },
     rpc: {
       register: async (_def, handlers) => {
@@ -285,8 +292,9 @@ test("0.4.0: расписание, профиль, парный хеш, инст
   bus.emit({
     type: "session.tool.input.started",
     created: t0 + 10,
-    data: { sessionID: "root-1", id: "tool-1", name: "read", input: { path: "README.md" } },
+    data: { sessionID: "root-1", id: "tool-1", name: "read" },
   })
+  extra.toolHooks["execute.before"]({ sessionID: "root-1", id: "tool-1", tool: "read", input: { path: "README.md" } })
   bus.emit({
     type: "session.tool.success",
     created: t0 + 90,
@@ -301,7 +309,7 @@ test("0.4.0: расписание, профиль, парный хеш, инст
   assert.equal(tool.name, "read")
   assert.equal(tool.chars, 6)
   assert.equal(tool.bytes, 12)
-  assert.ok(tool.inputBytes > 0, "inputBytes рассчитан из аргументов инструмента")
+  assert.equal(tool.inputBytes, Buffer.byteLength(JSON.stringify({ path: "README.md" }), "utf8"), "inputBytes рассчитан хуком execute.before")
   assert.equal(tool.durationMs, 80)
 
   // Вторая корневая сессия при активной первой — живое предупреждение в статусе RPC.

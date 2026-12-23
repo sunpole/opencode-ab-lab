@@ -99,6 +99,23 @@ export default Plugin.define({
     }
     startEventPump()
 
+    // Хук execute.before даёт аргументы вызова инструмента (в событиях их нет):
+    // по ним считаем байты входа/записи, не читая и не сохраняя содержимое.
+    const toolInputBytes = new Map()
+    let toolHookRegistration = null
+    if (ctx.tool && typeof ctx.tool.hook === "function") {
+      try {
+        toolHookRegistration = await ctx.tool.hook("execute.before", (event) => {
+          if (!event || typeof event.sessionID !== "string" || typeof event.id !== "string") return
+          const key = `${event.sessionID}:${event.id}`
+          toolInputBytes.set(key, byteLengthOf(event.input))
+          if (toolInputBytes.size > 500) toolInputBytes.delete(toolInputBytes.keys().next().value)
+        })
+      } catch (e) {
+        console.error(PREFIX, "tool hook failed:", errMsg(e))
+      }
+    }
+
     const projectDir = ctx.location && ctx.location.directory ? ctx.location.directory : process.cwd()
     const cfgFile = path.join(projectDir, ".opencode", "ab-lab.jsonc")
 
@@ -681,8 +698,9 @@ export default Plugin.define({
         if (typeof data.id === "string" && typeof data.sessionID === "string") {
           const name = typeof data.name === "string" && data.name.trim() ? data.name.trim() : "?"
           const started = typeof data.started === "number" && data.started > 0 ? data.started : at
-          const inputBytes = byteLengthOf(data.input ?? data.args ?? null)
-          pendingTools.set(`${data.sessionID}:${data.id}`, { name, t: started, inputBytes })
+          const key = `${data.sessionID}:${data.id}`
+          const inputBytes = toolInputBytes.has(key) ? toolInputBytes.get(key) : byteLengthOf(data.input ?? data.args ?? null)
+          pendingTools.set(key, { name, t: started, inputBytes })
           if (pendingTools.size > 500) pendingTools.delete(pendingTools.keys().next().value)
         }
         return
@@ -692,10 +710,12 @@ export default Plugin.define({
         if (!m || typeof data.id !== "string") return
         const key = `${data.sessionID}:${data.id}`
         const pending = pendingTools.get(key)
+        const hookedInputBytes = toolInputBytes.get(key)
         const name = (pending && pending.name) || (typeof data.name === "string" ? data.name : typeof data.tool === "string" ? data.tool : "?")
-        const inputBytes = pending && pending.inputBytes ? pending.inputBytes : 0
+        const inputBytes = hookedInputBytes !== undefined ? hookedInputBytes : pending && pending.inputBytes ? pending.inputBytes : 0
         const durationMs = pending && pending.t ? Math.max(0, at - pending.t) : 0
         pendingTools.delete(key)
+        toolInputBytes.delete(key)
         await appendEvent({
           t: at,
           type: "tool",
@@ -1035,6 +1055,11 @@ export default Plugin.define({
       controller.abort()
       try {
         if (rpcRegistration && typeof rpcRegistration.dispose === "function") await rpcRegistration.dispose()
+      } catch {
+        /* ignore */
+      }
+      try {
+        if (toolHookRegistration && typeof toolHookRegistration.dispose === "function") await toolHookRegistration.dispose()
       } catch {
         /* ignore */
       }
