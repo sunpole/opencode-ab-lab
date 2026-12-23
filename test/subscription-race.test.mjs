@@ -89,13 +89,18 @@ function createEventBus() {
   }
 }
 
-function createContext(projectDir, stateDir, bus) {
+function createContext(projectDir, stateDir, bus, extra = {}) {
   return {
     location: { directory: projectDir },
     options: { stateDir },
     plugin: { list: async () => [] },
     event: { subscribe: (options) => bus.subscribe(options) },
-    rpc: { register: async () => ({ dispose: async () => {} }) },
+    rpc: {
+      register: async (_def, handlers) => {
+        extra.handlers = handlers
+        return { dispose: async () => {} }
+      },
+    },
     command: {
       transform: async (cb) => {
         const commands = []
@@ -105,6 +110,30 @@ function createContext(projectDir, stateDir, bus) {
     },
     session: { synthetic: async () => {} },
   }
+}
+
+async function waitForEvent(dataDir, predicate, timeoutMs = 1500) {
+  const file = path.join(dataDir, "events.jsonl")
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const events = (await fs.readFile(file, "utf8"))
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+      if (predicate(events)) return events
+    } catch {
+      /* file may not exist yet */
+    }
+    await sleep(20)
+  }
+  const events = (await fs.readFile(file, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  return events
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -209,4 +238,97 @@ test("CASE-0027: подписка на события стартует до пе
     await sleep(20)
   }
   assert.equal(secondSeen, true, "events after setup are still processed")
+})
+
+test("0.4.0: расписание, профиль, парный хеш, инструменты и живое предупреждение о параллельной сессии", async (t) => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "ab-lab-features-"))
+  t.after(() => fs.rm(temp, { recursive: true, force: true }))
+  const projectDir = path.join(temp, "project")
+  const stateDir = path.join(temp, "state")
+  await fs.mkdir(path.join(projectDir, ".opencode"), { recursive: true })
+  await fs.writeFile(
+    path.join(projectDir, ".opencode", "ab-lab.jsonc"),
+    JSON.stringify({ testedPlugins: ["opencode-dcp@2.0.6"], blockTokens: 1000000, blockTasks: 0, startArm: "A" }),
+    "utf8",
+  )
+  const bus = createEventBus()
+  const extra = {}
+  const ctx = createContext(projectDir, stateDir, bus, extra)
+  const cleanup = await plugin.setup(ctx)
+  t.after(() => cleanup())
+  assert.ok(extra.handlers && typeof extra.handlers.status === "function", "RPC handlers registered")
+
+  const saved = await extra.handlers.saveConfig({
+    profile: "DCP",
+    switchEveryMinutes: 60,
+    pricing: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0 },
+  })
+  assert.equal(saved.config.profile, "DCP")
+  assert.equal(saved.config.switchEveryMinutes, 60)
+  assert.deepEqual(saved.config.pricing, { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0 })
+  assert.deepEqual(saved.config.profiles, { DCP: ["opencode-dcp@2.0.6"] }, "профиль сохранил набор плагинов")
+  assert.equal(saved.schedule.everyMinutes, 60)
+  assert.equal(saved.parallel.warning, false)
+
+  const dataDir = path.join(stateDir, "projects", projectKey(projectDir))
+  const t0 = Date.now()
+  bus.emit({
+    type: "session.created",
+    created: t0,
+    data: { sessionID: "root-1", parentID: null, location: { directory: projectDir }, title: "root 1", model: { providerID: "opencode-go", id: "deepseek-v4.1-flash" } },
+  })
+  bus.emit({
+    type: "session.inbox.enqueued",
+    created: t0 + 1,
+    data: { sessionID: "root-1", item: { type: "user", payload: { text: "Секретный текст задачи" } } },
+  })
+  bus.emit({
+    type: "session.tool.input.started",
+    created: t0 + 10,
+    data: { sessionID: "root-1", id: "tool-1", name: "read", input: { path: "README.md" } },
+  })
+  bus.emit({
+    type: "session.tool.success",
+    created: t0 + 90,
+    data: { sessionID: "root-1", id: "tool-1", content: [{ type: "text", text: "привет" }] },
+  })
+  let events = await waitForEvent(dataDir, (list) => list.some((ev) => ev.type === "tool"))
+  const prompt = events.find((ev) => ev.type === "prompt")
+  assert.ok(prompt.promptHash && prompt.promptHash.length === 12, "promptHash записан")
+  assert.equal(prompt.preview, "", "текст промпта по умолчанию не сохранён")
+  assert.equal(events.some((ev) => JSON.stringify(ev).includes("Секретный текст задачи")), false, "сырой текст промпта не попал в журнал")
+  const tool = events.find((ev) => ev.type === "tool")
+  assert.equal(tool.name, "read")
+  assert.equal(tool.chars, 6)
+  assert.equal(tool.bytes, 12)
+  assert.ok(tool.inputBytes > 0, "inputBytes рассчитан из аргументов инструмента")
+  assert.equal(tool.durationMs, 80)
+
+  // Вторая корневая сессия при активной первой — живое предупреждение в статусе RPC.
+  bus.emit({
+    type: "session.created",
+    created: t0 + 100,
+    data: { sessionID: "root-2", parentID: null, location: { directory: projectDir }, title: "root 2" },
+  })
+  events = await waitForEvent(dataDir, (list) => list.some((ev) => ev.sessionID === "root-2"))
+  const st = await extra.handlers.status()
+  assert.equal(st.parallel.warning, true, "параллельная сессия видна в статусе сразу")
+  assert.equal(st.parallel.activeRoots, 2)
+  assert.equal(st.parallel.parallelActive, 2)
+
+  // Переключение по времени на границе новой корневой сессии: +61 минута.
+  bus.emit({
+    type: "session.created",
+    created: t0 + 61 * 60_000,
+    data: { sessionID: "root-3", parentID: null, location: { directory: projectDir }, title: "root 3" },
+  })
+  events = await waitForEvent(dataDir, (list) => list.some((ev) => ev.type === "arm.switch"))
+  const sw = events.find((ev) => ev.type === "arm.switch")
+  assert.equal(sw.reason, "time")
+  assert.equal(sw.from, "A")
+  assert.equal(sw.to, "B")
+  const st2 = await extra.handlers.status()
+  assert.equal(st2.arm, "B")
+  assert.ok(st2.schedule.nextSwitchAt > t0 + 61 * 60_000)
+  assert.ok(st2.diagnostics && st2.diagnostics.eventsInMemory > 0)
 })

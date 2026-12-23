@@ -14,7 +14,8 @@ export const HELP = `ab-lab — CLI для плагина AB Lab (OpenCode V2 / 
   ab-lab report [--project <папка>] [--json | --md]
   ab-lab config get [--project <папка>] [--json]
   ab-lab config set [--project <папка>] [--plugins <спец>[,<спец>...]]... [--block-tokens <N>]
-                    [--block-tasks <N>] [--start-arm A|B] [--preview-chars <N>]
+                    [--block-tasks <N>] [--switch-every-minutes <N>] [--profile <имя>]
+                    [--pricing <in,out,cacheRead,cacheWrite>] [--start-arm A|B] [--preview-chars <N>]
                     [--manage-config true|false] [--paused true|false] [--enabled true|false] [--json]
   ab-lab pause|resume|start|stop|switch-arm [--project <папка>] [--json]
   ab-lab rate <good|bad|1-5> [--project <папка>] [--json]
@@ -48,6 +49,9 @@ const VALUE_FLAGS = {
   plugins: "plugins",
   "block-tokens": "blockTokens",
   "block-tasks": "blockTasks",
+  "switch-every-minutes": "switchEveryMinutes",
+  profile: "profile",
+  pricing: "pricing",
   "start-arm": "startArm",
   "preview-chars": "previewChars",
   "manage-config": "manageProjectConfig",
@@ -132,6 +136,18 @@ export function buildConfigPatch(flags) {
   }
   if (flags.blockTokens !== undefined) patch.blockTokens = parseIntStrict(flags.blockTokens, "--block-tokens", 1000, 1000000000)
   if (flags.blockTasks !== undefined) patch.blockTasks = parseIntStrict(flags.blockTasks, "--block-tasks", 0, 1000)
+  if (flags.switchEveryMinutes !== undefined) patch.switchEveryMinutes = parseIntStrict(flags.switchEveryMinutes, "--switch-every-minutes", 0, 10080)
+  if (flags.profile !== undefined) patch.profile = String(flags.profile).trim().slice(0, 64)
+  if (flags.pricing !== undefined) {
+    const raw = String(flags.pricing).trim()
+    const bySemi = raw.split(/[;\s]+/).map((s) => s.trim()).filter(Boolean)
+    const byComma = raw.split(",").map((s) => s.trim())
+    const parts = bySemi.length === 4 ? bySemi : byComma.length === 4 ? byComma : bySemi
+    if (parts.length !== 4) throw new CliError("--pricing: ожидается 4 числа: input, output, cacheRead, cacheWrite ($ за 1M токенов, дроби через точку)")
+    const nums = parts.map((s) => Number(String(s).replace(",", ".")))
+    if (nums.some((n) => !Number.isFinite(n) || n < 0)) throw new CliError("--pricing: все 4 значения должны быть неотрицательными числами")
+    patch.pricing = { input: nums[0], output: nums[1], cacheRead: nums[2], cacheWrite: nums[3] }
+  }
   if (flags.previewChars !== undefined) patch.promptPreviewChars = parseIntStrict(flags.previewChars, "--preview-chars", 0, 300)
   if (flags.startArm !== undefined) {
     const arm = String(flags.startArm).trim().toUpperCase()

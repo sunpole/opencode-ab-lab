@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { writeAtomic, writeFileWithBackup, readJsonFileWithBackup } from "../src/fs-store.mjs"
+import { writeAtomic, writeFileWithBackup, readJsonFileWithBackup, listEventLogs, readEventLogs, rotateEventLog } from "../src/fs-store.mjs"
 
 async function tempDir(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ab-lab-fs-store-"))
@@ -102,4 +102,24 @@ test("fs-store: readJsonFileWithBackup сообщает об ошибке, ес�
   assert.equal(result.value, null)
   assert.equal(result.source, "none")
   assert.ok(result.error)
+})
+
+test("fs-store: журнал событий читается из архивов и текущего файла, архивы не удаляются", async (t) => {
+  const dir = await tempDir(t)
+  const file = path.join(dir, "events.jsonl")
+  await fs.writeFile(file, '{"t":1,"type":"a"}\n{"t":2,"type":"b"}\n', "utf8")
+  const archive = await rotateEventLog(file, { stamp: 1000 })
+  assert.equal(path.basename(archive), "events-1000.jsonl")
+  assert.equal(await fs.stat(file).then(() => true).catch(() => false), false, "после ротации текущий файл создаётся заново")
+  await fs.writeFile(file, '{"t":3,"type":"c"}\n{bad json}\n{"t":4,"type":"d"}\n', "utf8")
+  const files = await listEventLogs(file)
+  assert.deepEqual(files.map((x) => path.basename(x)), ["events-1000.jsonl", "events.jsonl"])
+  const info = await readEventLogs(file)
+  assert.deepEqual(info.events.map((e) => e.t), [1, 2, 3, 4], "порядок: архив -> текущий, битая строка пропущена")
+  assert.equal(info.archived, 1)
+  assert.ok(info.bytes > 0)
+  assert.ok(await fs.stat(archive), "архив остался на диске")
+  // повторная ротация с тем же stamp не перезаписывает архив
+  const archive2 = await rotateEventLog(file, { stamp: 1000 })
+  assert.equal(path.basename(archive2), "events-1001.jsonl")
 })

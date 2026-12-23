@@ -34,9 +34,9 @@ AB Lab (`opencode-ab-lab`, начиная с 0.3.0) даёт три програ
 
 | Метод | input | Что делает |
 |---|---|---|
-| `status` | `{}` | Полный статус: версия, проект, эксперимент, плечо, блок (токены/задачи), фактические плагины (`actual`), `toggle`, `readiness`, `warnings`, `summary` (сводка A/B), пути к данным |
+| `status` | `{}` | Полный статус: версия, проект, эксперимент, профиль, плечо, блок (токены/задачи), расписание (`schedule`), живые параллельные сессии (`parallel`), диагностика журнала (`diagnostics`), фактические плагины (`actual`), `toggle`, `readiness`, `warnings`, `summary` (сводка A/B), пути к данным |
 | `report` | `{}` | Пересобирает `report.md`/`report.json`; возвращает `markdown`, `aiPrompt`, `summary`, пути |
-| `saveConfig` | любые из `testedPlugins` (string[]), `blockTokens` (1000…1e9), `blockTasks` (0…1000), `startArm` (`"A"`/`"B"`), `promptPreviewChars` (0…300), `manageProjectConfig`, `paused`, `enabled` | Меняет `.opencode/ab-lab.jsonc` в проекте; смена `testedPlugins`/версий начинает новый эксперимент; возвращает новый статус |
+| `saveConfig` | любые из `testedPlugins` (string[]), `blockTokens` (1000…1e9), `blockTasks` (0…1000), `switchEveryMinutes` (0…10080), `startArm` (`"A"`/`"B"`), `promptPreviewChars` (0…300), `profile` (строка до 64), `pricing` (`{input, output, cacheRead, cacheWrite}` $ за 1M токенов), `manageProjectConfig`, `paused`, `enabled` | Меняет `.opencode/ab-lab.jsonc` в проекте; смена `testedPlugins`/версий начинает новый эксперимент; непустой `profile` запоминает набор плагинов в `profiles`; возвращает новый статус |
 | `pause` | `{ "paused": true \| false }` | Пауза/продолжить измерения: события и ротация не идут, плечо и проектный конфиг не меняются |
 | `rate` | `{ "rating": "good" \| "bad" \| "1"…"5" }` | Оценка последней завершённой задачи текущего эксперимента |
 | `switchArm` | `{}` | Диагностика: принудительно переключить плечо A↔B для следующих корневых сессий (закрывает блок) |
@@ -189,7 +189,7 @@ MCP-сервер работает по stdio (JSON-RPC 2.0, newline-delimited) �
 | `ab_lab_status` | `project?` | Статус: плечо, блок, фактические плагины, готовность, предупреждения |
 | `ab_lab_report` | `project?`, `markdown?` | Пересобрать отчёт; по умолчанию `summary` JSON, `markdown: true` — полный `report.md` |
 | `ab_lab_config_get` | `project?` | Текущие настройки эксперимента |
-| `ab_lab_config_set` | `project?`, `testedPlugins?`, `blockTokens?`, `blockTasks?`, `startArm?`, `promptPreviewChars?`, `manageProjectConfig?`, `paused?`, `enabled?` | Изменить настройки (`.opencode/ab-lab.jsonc`) |
+| `ab_lab_config_set` | `project?`, `testedPlugins?`, `blockTokens?`, `blockTasks?`, `switchEveryMinutes?`, `profile?`, `pricing?`, `startArm?`, `promptPreviewChars?`, `manageProjectConfig?`, `paused?`, `enabled?` | Изменить настройки (`.opencode/ab-lab.jsonc`) |
 | `ab_lab_pause` / `ab_lab_resume` | `project?` | Пауза/продолжить измерения |
 | `ab_lab_start` / `ab_lab_stop` | `project?` | Запустить сбор / остановить эксперимент (проектный конфиг → стандарт, плечо A) |
 | `ab_lab_rate` | `project?`, `rating` (`good`\|`bad`\|`1`…`5`) | Оценить последнюю завершённую задачу |

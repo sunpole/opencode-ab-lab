@@ -130,3 +130,81 @@ export async function readJsonFileWithBackup(file, options = {}) {
   }
   return { value: null, source: "none", error: null }
 }
+
+export const EVENT_LOG_MAX_BYTES = 20 * 1024 * 1024
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+/** Файлы журнала событий в порядке воспроизведения: архивы events-<ms>.jsonl, затем текущий events.jsonl. */
+export async function listEventLogs(file, options = {}) {
+  const fsi = options.fs || fs
+  const dir = path.dirname(file)
+  const current = path.basename(file)
+  const base = current.replace(/\.jsonl$/i, "")
+  const archiveRe = new RegExp(`^${escapeRegExp(base)}-(\\d+)\\.jsonl$`, "i")
+  let names = []
+  try {
+    names = await fsi.readdir(dir)
+  } catch (e) {
+    if (e && e.code === "ENOENT") return []
+    throw e
+  }
+  const archives = names
+    .map((name) => {
+      const m = archiveRe.exec(name)
+      return m ? { name, stamp: Number(m[1]) } : null
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.stamp - b.stamp || a.name.localeCompare(b.name))
+    .map((x) => path.join(dir, x.name))
+  const out = archives
+  if (names.includes(current)) out.push(file)
+  return out
+}
+
+/** Читает текущий журнал и архивы (старые -> новые); битые строки пропускаются. */
+export async function readEventLogs(file, options = {}) {
+  const fsi = options.fs || fs
+  const files = await listEventLogs(file, options)
+  const events = []
+  let bytes = 0
+  for (const one of files) {
+    const raw = await readText(one, fsi)
+    if (!raw) continue
+    bytes += Buffer.byteLength(raw, "utf8")
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.trim()) continue
+      try {
+        events.push(JSON.parse(line))
+      } catch {
+        /* повреждённая строка пропускается */
+      }
+    }
+  }
+  return { events, bytes, files, archived: Math.max(0, files.length - 1) }
+}
+
+/** Переносит текущий events.jsonl в архив с меткой времени; старые архивы не удаляются. */
+export async function rotateEventLog(file, options = {}) {
+  const fsi = options.fs || fs
+  const dir = path.dirname(file)
+  const current = path.basename(file)
+  const base = current.replace(/\.jsonl$/i, "")
+  let stamp = options.stamp !== undefined ? Number(options.stamp) : Date.now()
+  for (let i = 0; i < 100; i++) {
+    const target = path.join(dir, `${base}-${stamp + i}.jsonl`)
+    let exists = false
+    try {
+      await (fsi.stat || fs.stat)(target)
+      exists = true
+    } catch {
+      exists = false
+    }
+    if (exists) continue
+    await fsi.rename(file, target)
+    return target
+  }
+  throw new Error(`не удалось подобрать имя архива для ${file}`)
+}

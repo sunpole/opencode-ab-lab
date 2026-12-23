@@ -43,6 +43,19 @@ export const MCP_TOOLS = [
         testedPlugins: { type: "array", items: { type: "string" }, maxItems: 50, description: "npm-спецификации плагинов для плеча B (OpenCode V2, на @opencode/plugin)" },
         blockTokens: { type: "integer", minimum: 1000, maximum: 1000000000 },
         blockTasks: { type: "integer", minimum: 0, maximum: 1000 },
+        switchEveryMinutes: { type: "integer", minimum: 0, maximum: 10080, description: "Переключение A/B по времени на границе новой корневой сессии, минут; 0 — выключено" },
+        profile: { type: "string", maxLength: 64, description: "Имя профиля для набора плагинов (история по профилям сохраняется)" },
+        pricing: {
+          type: "object",
+          description: "Тариф для оценки стоимости, $ за 1M токенов: input, output, cacheRead, cacheWrite; 0 — выключить оценку",
+          properties: {
+            input: { type: "number", minimum: 0, maximum: 1000000 },
+            output: { type: "number", minimum: 0, maximum: 1000000 },
+            cacheRead: { type: "number", minimum: 0, maximum: 1000000 },
+            cacheWrite: { type: "number", minimum: 0, maximum: 1000000 },
+          },
+          additionalProperties: false,
+        },
         startArm: { type: "string", enum: ["A", "B"] },
         promptPreviewChars: { type: "integer", minimum: 0, maximum: 300 },
         manageProjectConfig: { type: "boolean" },
@@ -176,15 +189,19 @@ export function createMcpHandler({ rpc, version = readVersion(), env = process.e
         case "ab_lab_config_set": {
           const patch = {}
           if (Array.isArray(args.testedPlugins)) patch.testedPlugins = args.testedPlugins.filter((x) => typeof x === "string").map((x) => x.trim()).filter(Boolean)
-          for (const key of ["blockTokens", "blockTasks", "promptPreviewChars"]) {
+          for (const key of ["blockTokens", "blockTasks", "switchEveryMinutes", "promptPreviewChars"]) {
             if (args[key] !== undefined) patch[key] = args[key]
+          }
+          if (typeof args.profile === "string") patch.profile = args.profile.trim().slice(0, 64)
+          if (args.pricing !== undefined && args.pricing && typeof args.pricing === "object" && !Array.isArray(args.pricing)) {
+            patch.pricing = args.pricing
           }
           if (args.startArm !== undefined) patch.startArm = args.startArm
           for (const key of ["manageProjectConfig", "paused", "enabled"]) {
             if (args[key] !== undefined) patch[key] = args[key]
           }
           if (!Object.keys(patch).length) {
-            return errorResult("Укажите хотя бы одно поле: testedPlugins, blockTokens, blockTasks, startArm, promptPreviewChars, manageProjectConfig, paused, enabled.")
+            return errorResult("Укажите хотя бы одно поле: testedPlugins, blockTokens, blockTasks, switchEveryMinutes, profile, pricing, startArm, promptPreviewChars, manageProjectConfig, paused, enabled.")
           }
           return textResult(compactStatus(await rpc("saveConfig", patch, opts)))
         }

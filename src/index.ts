@@ -29,10 +29,14 @@ import {
   packageName,
   tokenFields,
   sumTokens,
+  contentChars,
+  contentBytes,
+  byteLengthOf,
+  promptHashFor,
   modelLabel,
   makePromptPreview,
-  contentChars,
   normalizeRating,
+  nextTimeSwitchAt,
   createRuntime,
   applyEvent,
   rebuildRuntime,
@@ -45,7 +49,7 @@ import {
   AI_ANALYSIS_PROMPT,
 } from "./core.mjs"
 import { RPC_DEFINITION } from "./rpc-contract.mjs"
-import { readText, writeAtomic, writeFileWithBackup, readJsonFileWithBackup } from "./fs-store.mjs"
+import { readText, writeAtomic, writeFileWithBackup, readJsonFileWithBackup, readEventLogs, rotateEventLog, EVENT_LOG_MAX_BYTES } from "./fs-store.mjs"
 
 const PREFIX = "[ab-lab]"
 const AbLabRpc = Rpc.define(RPC_DEFINITION)
@@ -135,23 +139,20 @@ export default Plugin.define({
     }
 
     let events = []
+    let eventsBytes = 0
+    let eventsArchived = 0
+    const eventsLoadStarted = Date.now()
     try {
-      const rawEvents = await readText(files.events)
-      if (rawEvents) {
-        events = rawEvents
-          .split(/\r?\n/)
-          .filter(Boolean)
-          .flatMap((line) => {
-            try {
-              return [JSON.parse(line)]
-            } catch {
-              return []
-            }
-          })
-      }
+      const logInfo = await readEventLogs(files.events)
+      events = logInfo.events
+      eventsBytes = logInfo.bytes
+      eventsArchived = logInfo.archived
     } catch (e) {
       console.error(PREFIX, "events read error:", errMsg(e))
     }
+    const eventsLoadMs = Date.now() - eventsLoadStarted
+    const optLogLimit = Number(ctx.options && ctx.options.maxEventLogBytes)
+    const eventLogLimit = Number.isFinite(optLogLimit) && optLogLimit >= 256 ? Math.floor(optLogLimit) : EVENT_LOG_MAX_BYTES
 
     let runtime = rebuildRuntime(events)
     let stopped = !config.enabled
@@ -169,6 +170,7 @@ export default Plugin.define({
           isRoot: true,
           arm: s?.arm ?? (ev.arm === "B" ? "B" : "A"),
           experimentId: s?.experimentId ?? (ev.experimentId !== undefined ? ev.experimentId : null),
+          profile: s?.profile ?? (typeof ev.profile === "string" && ev.profile ? ev.profile : null),
           parallel: !!s?.parallel,
           final: !!s?.final,
         })
@@ -179,6 +181,7 @@ export default Plugin.define({
           isRoot: false,
           arm: root?.arm ?? (ev.arm === "B" ? "B" : "A"),
           experimentId: root?.experimentId ?? null,
+          profile: root?.profile ?? null,
           parallel: false,
           final: false,
         })
@@ -193,6 +196,17 @@ export default Plugin.define({
     let commandRegistration = null
     const pendingSteps = new Map()
     const pendingTools = new Map()
+
+    function parallelInfo() {
+      let activeRoots = 0
+      let parallelActive = 0
+      for (const [, m] of sessionMeta.entries()) {
+        if (!m.isRoot || m.final) continue
+        activeRoots += 1
+        if (m.parallel) parallelActive += 1
+      }
+      return { activeRoots, parallelActive, warning: activeRoots > 1 || parallelActive > 0 }
+    }
 
     /** Все изменения состояния/конфига/отчётов выполняются последовательно (защита от гонок). */
     function enqueue(fn) {
@@ -249,9 +263,22 @@ export default Plugin.define({
       await writeFileWithBackup(files.state, JSON.stringify(state, null, 2))
     }
 
-    function rawAppend(ev) {
+    async function rawAppend(ev) {
       events.push(ev)
-      return fs.appendFile(files.events, JSON.stringify(ev) + "\n", "utf8")
+      const line = JSON.stringify(ev) + "\n"
+      const lineBytes = Buffer.byteLength(line, "utf8")
+      try {
+        if (eventsBytes > 0 && eventsBytes + lineBytes > eventLogLimit) {
+          const archive = await rotateEventLog(files.events)
+          eventsArchived += 1
+          eventsBytes = 0
+          console.log(PREFIX, "event log rotated:", path.basename(archive))
+        }
+      } catch (e) {
+        console.error(PREFIX, "event log rotate error:", errMsg(e))
+      }
+      await fs.appendFile(files.events, line, "utf8")
+      eventsBytes += lineBytes
     }
 
     async function appendEvent(ev) {
@@ -383,16 +410,21 @@ export default Plugin.define({
           testedPlugins: [...config.testedPlugins],
           blockTokens: config.blockTokens,
           blockTasks: config.blockTasks,
+          switchEveryMinutes: config.switchEveryMinutes,
           startArm: config.startArm,
           manageProjectConfig: config.manageProjectConfig,
           promptPreviewChars: config.promptPreviewChars,
           paused: config.paused,
+          profile: config.profile,
+          profiles: { ...config.profiles },
+          pricing: { ...config.pricing },
         },
         experiment: {
           id: state.experimentId,
           startedAt: state.experimentStartedAt,
           observeOnly: !config.testedPlugins.length,
           testedPlugins: [...config.testedPlugins],
+          profile: config.profile || null,
         },
         arm: state.arm,
         switches: state.switches,
@@ -411,6 +443,20 @@ export default Plugin.define({
         lastEventAt,
         now: at,
         actual,
+        parallel: parallelInfo(),
+        schedule: {
+          everyMinutes: config.switchEveryMinutes,
+          nextSwitchAt: nextTimeSwitchAt(state, config),
+        },
+        diagnostics: {
+          eventsInMemory: events.length,
+          eventsLoadMs,
+          eventsBytes,
+          eventsArchived,
+          eventLogLimitBytes: eventLogLimit,
+          lastEventAt,
+          compatibility: "OpenCode V2 2.5+/2.6 (internal events)",
+        },
         readiness: s.readiness,
         warnings: s.warnings,
         summary: s,
@@ -423,15 +469,19 @@ export default Plugin.define({
       const armLabel = p.arm === "A" ? "A — стандартная работа, без проверяемых плагинов" : "B — стандартная работа + проверяемые плагины"
       const tested = p.config.testedPlugins.length ? p.config.testedPlugins.join(", ") : "не заданы (только наблюдение)"
       const excluded = s.tasksExcluded.mismatch + s.tasksExcluded.unknown + s.tasksExcluded.parallel
-      return [
-        `AB Lab v${VERSION} · проект ${path.basename(projectDir)} · эксперимент ${p.experiment.id || "— (наблюдение)"}`,
+      const parallel = parallelInfo()
+      const out = [
+        `AB Lab v${VERSION} · проект ${path.basename(projectDir)} · эксперимент ${p.experiment.id || "— (наблюдение)"}${p.config.profile ? " · профиль " + p.config.profile : ""}`,
         `Следующее плечо: ${armLabel} · блок №${p.block.index + 1} · ${fmtInt(p.block.tokens)} / ${fmtInt(p.block.blockTokens)} токенов · ${p.block.tasks} / ${p.block.blockTasks > 0 ? p.block.blockTasks : "∞"} задач · переключений: ${p.switches}`,
+        p.schedule.everyMinutes > 0 ? `Переключение по времени: каждые ${p.schedule.everyMinutes} мин${p.schedule.nextSwitchAt ? " (следующее ~" + new Date(p.schedule.nextSwitchAt).toLocaleString() + ")" : ""}` : null,
         `Сбор: ${!p.enabled ? "остановлен" : p.paused ? "пауза" : "активен"} · фактические плагины: ${p.actual.matched ? "совпадают с плечом" : p.actual.known ? "НЕ совпадают с плечом" : "не удалось проверить"}`,
         `Проверяемые плагины (B): ${tested}`,
         `Переключатель конфига: ${p.toggle.status}${p.toggle.status === "foreign" ? " — чужой .opencode/opencode.jsonc, не трогаю" : ""}`,
         `Готовность: ${s.readiness.label} · задач A=${s.arms.A.tasks}, B=${s.arms.B.tasks} · исключено: ${excluded} · данные: ${dir}`,
+        parallel.warning ? `ВНИМАНИЕ: сейчас идёт параллельная корневая сессия (${parallel.activeRoots} активных) — её задачи помечаются parallel и не попадут в сравнение.` : null,
         `Отчёт: /ab-report (report.md в папке данных) · оценка задачи: /ab-rate good|bad|1-5 · пауза: /ab-pause · стоп: /ab-stop`,
-      ].join("\n")
+      ].filter(Boolean)
+      return out.join("\n")
     }
 
     function reportNotice(report) {
@@ -468,12 +518,13 @@ export default Plugin.define({
           const root = runtime.sessions[rootID]
           const arm = root?.arm ?? parent.arm
           const experimentId = root?.experimentId ?? state.experimentId ?? null
-          sessionMeta.set(id, { rootID, isRoot: false, arm, experimentId, parallel: false, final: false })
-          await rawAppend({ t: at, type: "session.link", sessionID: id, rootID, arm, experimentId })
+          const profile = root?.profile ?? parent.profile ?? null
+          sessionMeta.set(id, { rootID, isRoot: false, arm, experimentId, profile, parallel: false, final: false })
+          await rawAppend({ t: at, type: "session.link", sessionID: id, rootID, arm, experimentId, profile })
           return
         }
         // Новая корневая сессия: при необходимости переключаем плечо и проектный конфиг ДО её первого хода.
-        if (needsRotation(state, config)) {
+        if (needsRotation(state, config, at)) {
           const rot = rotateArm(state, config, at)
           state = rot.state
           await saveState(at)
@@ -488,6 +539,7 @@ export default Plugin.define({
               tasksSpent: rot.tasksSpent,
               arm: rot.to,
               experimentId: state.experimentId,
+              reason: rot.reason,
             })
             if (config.enabled) await syncConfig(state.arm)
           }
@@ -502,7 +554,8 @@ export default Plugin.define({
         }
         const arm = state.arm
         const experimentId = state.experimentId ?? null
-        sessionMeta.set(id, { rootID: id, isRoot: true, arm, experimentId, parallel, final: false })
+        const profile = config.profile || null
+        sessionMeta.set(id, { rootID: id, isRoot: true, arm, experimentId, profile, parallel, final: false })
         await appendEvent({
           t: at,
           type: "session.created",
@@ -510,6 +563,7 @@ export default Plugin.define({
           rootID: id,
           parentID: null,
           experimentId,
+          profile,
           parallel,
           directory: (data.location && data.location.directory) || projectDir,
           title: typeof data.title === "string" ? data.title : null,
@@ -568,6 +622,8 @@ export default Plugin.define({
           sessionID: data.sessionID,
           arm: m.arm,
           experimentId: m.experimentId,
+          profile: m.profile ?? null,
+          promptHash: promptHashFor(text),
           preview: makePromptPreview(text, config.promptPreviewChars),
           chars: text.length,
         })
@@ -623,7 +679,10 @@ export default Plugin.define({
 
       if (type === "session.tool.input.started") {
         if (typeof data.id === "string" && typeof data.sessionID === "string") {
-          pendingTools.set(`${data.sessionID}:${data.id}`, typeof data.name === "string" ? data.name : "?")
+          const name = typeof data.name === "string" && data.name.trim() ? data.name.trim() : "?"
+          const started = typeof data.started === "number" && data.started > 0 ? data.started : at
+          const inputBytes = byteLengthOf(data.input ?? data.args ?? null)
+          pendingTools.set(`${data.sessionID}:${data.id}`, { name, t: started, inputBytes })
           if (pendingTools.size > 500) pendingTools.delete(pendingTools.keys().next().value)
         }
         return
@@ -632,7 +691,10 @@ export default Plugin.define({
         const m = sessionMeta.get(data.sessionID)
         if (!m || typeof data.id !== "string") return
         const key = `${data.sessionID}:${data.id}`
-        const name = pendingTools.get(key) ?? (typeof data.name === "string" ? data.name : typeof data.tool === "string" ? data.tool : "?")
+        const pending = pendingTools.get(key)
+        const name = (pending && pending.name) || (typeof data.name === "string" ? data.name : typeof data.tool === "string" ? data.tool : "?")
+        const inputBytes = pending && pending.inputBytes ? pending.inputBytes : 0
+        const durationMs = pending && pending.t ? Math.max(0, at - pending.t) : 0
         pendingTools.delete(key)
         await appendEvent({
           t: at,
@@ -641,6 +703,9 @@ export default Plugin.define({
           sub: !m.isRoot,
           name,
           chars: contentChars(data.content),
+          bytes: contentBytes(data.content),
+          inputBytes,
+          durationMs,
           ok: type === "session.tool.success",
         })
         return
@@ -698,7 +763,7 @@ export default Plugin.define({
         for (const [sid, m] of sessionMeta.entries()) if (m.isRoot && !m.final) activeIDs.push(sid)
         await markParallel(activeIDs, at)
         state = initialState(config, at)
-        await rawAppend({ t: at, type: "experiment.start", experimentId: nextExp, testedPlugins: [...config.testedPlugins], arm: state.arm })
+        await rawAppend({ t: at, type: "experiment.start", experimentId: nextExp, testedPlugins: [...config.testedPlugins], profile: config.profile || null, arm: state.arm })
         await syncConfig(state.arm)
         await saveState(at)
         await writeOutputs(at)
@@ -728,15 +793,24 @@ export default Plugin.define({
       if (Array.isArray(p.testedPlugins)) clean.testedPlugins = p.testedPlugins.filter((x) => typeof x === "string").map((x) => x.trim()).filter(Boolean)
       if (p.blockTokens !== undefined) clean.blockTokens = Number(p.blockTokens)
       if (p.blockTasks !== undefined) clean.blockTasks = Number(p.blockTasks)
+      if (p.switchEveryMinutes !== undefined) clean.switchEveryMinutes = Number(p.switchEveryMinutes)
       if (p.startArm === "A" || p.startArm === "B") clean.startArm = p.startArm
       if (typeof p.manageProjectConfig === "boolean") clean.manageProjectConfig = p.manageProjectConfig
       if (typeof p.paused === "boolean") clean.paused = p.paused
       if (typeof p.enabled === "boolean") clean.enabled = p.enabled
       if (p.promptPreviewChars !== undefined) clean.promptPreviewChars = Number(p.promptPreviewChars)
+      if (typeof p.profile === "string") clean.profile = p.profile
+      if (p.pricing !== undefined) clean.pricing = p.pricing
       const cur = await readUserConfigObject()
       const merged = { ...cur, ...clean }
       for (const k of Object.keys(merged)) if (merged[k] === undefined) delete merged[k]
-      const next = normalizeConfig(merged)
+      let next = normalizeConfig(merged)
+      if (next.profile) {
+        // Именованный профиль запоминает свой набор плагинов; история задач остаётся в events.jsonl.
+        const profiles = { ...next.profiles, [next.profile]: [...next.testedPlugins] }
+        merged.profiles = profiles
+        next = normalizeConfig(merged)
+      }
       await writeUserConfigObject(merged)
       if (next.paused && !config.paused) await closeActiveRoots(at)
       await applyConfigUpdate(next, at)
@@ -788,6 +862,7 @@ export default Plugin.define({
         arm: to,
         experimentId: state.experimentId,
         forced: true,
+        reason: "manual",
       })
       await syncConfig(to)
       await saveState(at)

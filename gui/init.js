@@ -25,6 +25,9 @@ module.exports = plugin.defineWindow((ctx) => {
   const pluginEditor = ctx.CreateEditor("");
   const tokensEditor = ctx.CreateEditor("150000");
   const tasksEditor = ctx.CreateEditor("5");
+  const minutesEditor = ctx.CreateEditor("0");
+  const profileEditor = ctx.CreateEditor("");
+  const priceEditor = ctx.CreateEditor("0, 0, 0, 0");
 
   const state = {
     data: null,
@@ -62,7 +65,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!state.formDirty) state.formDirty = true;
     triggerChange();
   }
-  for (const ed of [pluginEditor, tokensEditor, tasksEditor]) {
+  for (const ed of [pluginEditor, tokensEditor, tasksEditor, minutesEditor, profileEditor, priceEditor]) {
     try {
       ed.Changed.Connect(() => onEditorChanged());
     } catch {
@@ -199,6 +202,13 @@ module.exports = plugin.defineWindow((ctx) => {
         if (tokensEditor.Text() !== tokensText) tokensEditor.SetText(tokensText);
         const tasksText = String(status.config.blockTasks);
         if (tasksEditor.Text() !== tasksText) tasksEditor.SetText(tasksText);
+        const minutesText = String(status.config.switchEveryMinutes ?? 0);
+        if (minutesEditor.Text() !== minutesText) minutesEditor.SetText(minutesText);
+        const profileText = String(status.config.profile || "");
+        if (profileEditor.Text() !== profileText) profileEditor.SetText(profileText);
+        const pr = status.config.pricing || {};
+        const priceText = [Number(pr.input) || 0, Number(pr.output) || 0, Number(pr.cacheRead) || 0, Number(pr.cacheWrite) || 0].join(", ");
+        if (priceEditor.Text() !== priceText) priceEditor.SetText(priceText);
         state.formArm = status.config.startArm === "B" ? "B" : "A";
         state.formError = "";
       } finally {
@@ -292,6 +302,19 @@ module.exports = plugin.defineWindow((ctx) => {
     const tasksRaw = tasksEditor.Text().trim().replace(/[\s\u00A0]+/g, "");
     const blockTokens = Number(tokensRaw);
     const blockTasks = tasksRaw === "" ? 5 : Number(tasksRaw);
+    const minutesRaw = minutesEditor.Text().trim().replace(/[\s\u00A0]+/g, "");
+    const switchEveryMinutes = minutesRaw === "" ? 0 : Number(minutesRaw);
+    const profile = profileEditor.Text().trim().slice(0, 64);
+    const priceRaw = priceEditor.Text().trim();
+    let priceParts = []
+    if (priceRaw) {
+      const bySemi = priceRaw.split(/[;\n]+/).map((s) => s.trim()).filter(Boolean);
+      const byComma = priceRaw.split(",").map((s) => s.trim());
+      if (bySemi.length === 4) priceParts = bySemi;
+      else if (byComma.length === 4) priceParts = byComma;
+      else priceParts = priceRaw.match(/\d+(?:[.,]\d+)?/g) || [];
+    }
+    const priceNums = (priceParts.length ? priceParts : ["0", "0", "0", "0"]).map((s) => Number(String(s).replace(",", ".")));
     if (!Number.isFinite(blockTokens) || blockTokens < 1000) {
       state.formError = I18n.T("form.errorTokens");
       triggerChange();
@@ -299,6 +322,16 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     if (!Number.isFinite(blockTasks) || blockTasks < 0) {
       state.formError = I18n.T("form.errorTasks");
+      triggerChange();
+      return;
+    }
+    if (!Number.isInteger(switchEveryMinutes) || switchEveryMinutes < 0 || switchEveryMinutes > 10080) {
+      state.formError = I18n.T("form.errorMinutes");
+      triggerChange();
+      return;
+    }
+    if (priceNums.length !== 4 || priceNums.some((n) => !Number.isFinite(n) || n < 0)) {
+      state.formError = I18n.T("form.errorPricing");
       triggerChange();
       return;
     }
@@ -313,7 +346,10 @@ module.exports = plugin.defineWindow((ctx) => {
             testedPlugins,
             blockTokens: Math.floor(blockTokens),
             blockTasks: Math.floor(blockTasks),
+            switchEveryMinutes: Math.floor(switchEveryMinutes),
             startArm: state.formArm === "B" ? "B" : "A",
+            profile,
+            pricing: { input: priceNums[0], output: priceNums[1], cacheRead: priceNums[2], cacheWrite: priceNums[3] },
           },
           sessionId,
         ),
@@ -402,7 +438,8 @@ module.exports = plugin.defineWindow((ctx) => {
     if (observe) return { dot: "status-success", text: "AB Lab", sub: "A · " + I18n.T("chip.observe"), tip: I18n.T("chip.observeTip") };
     const pct = Math.max(d.block.tokensPct || 0, d.block.tasksPct || 0);
     const mismatch = d.actual && d.actual.known && !d.actual.matched;
-    const tip = I18n.T("chip.tip", {
+    const parallelWarn = !!(d.parallel && d.parallel.warning);
+    let tip = I18n.T("chip.tip", {
       arm: d.arm,
       pct,
       tokens: fmtInt(d.block.tokens),
@@ -410,11 +447,13 @@ module.exports = plugin.defineWindow((ctx) => {
       tasks: fmtInt(d.block.tasks),
       taskMax: d.block.blockTasks > 0 ? fmtInt(d.block.blockTasks) : "∞",
     });
+    if (mismatch) tip += "\n" + I18n.T("chip.mismatchTip");
+    if (parallelWarn) tip += "\n" + I18n.T("chip.parallelTip");
     return {
-      dot: mismatch ? "status-danger" : "status-success",
+      dot: mismatch ? "status-danger" : parallelWarn ? "status-warning" : "status-success",
       text: "AB Lab",
-      sub: d.arm + " · " + pct + "%" + (mismatch ? " !" : ""),
-      tip: mismatch ? tip + "\n" + I18n.T("chip.mismatchTip") : tip,
+      sub: d.arm + " · " + pct + "%" + (mismatch ? " !" : "") + (parallelWarn ? " ∥" : ""),
+      tip,
     };
   }
 
@@ -432,6 +471,7 @@ module.exports = plugin.defineWindow((ctx) => {
       d ? (d.enabled ? "1" : "0") + (d.paused ? "1" : "0") : "-",
       d ? (d.experiment && d.experiment.id) || "-" : "-",
       d ? (d.experiment && d.experiment.observeOnly ? "o" : "c") : "-",
+      d && d.parallel && d.parallel.warning ? "p" : "-",
       d && d.block ? d.block.tokens + ":" + d.block.tasks + ":" + d.switches : "-",
       d && d.actual ? (d.actual.matched ? "m" : "x") + (d.actual.known ? "k" : "u") : "-",
       state.error ? "e" : "n",
@@ -660,6 +700,27 @@ module.exports = plugin.defineWindow((ctx) => {
       if (actual.missing && actual.missing.length) kids.push(ui.text(I18n.T("now.missing", { list: actual.missing.join(", ") }), { size: 11, color: "status-danger", wrap: true }));
       if (actual.unexpected && actual.unexpected.length) kids.push(ui.text(I18n.T("now.unexpected", { list: actual.unexpected.join(", ") }), { size: 11, color: "status-danger", wrap: true }));
     }
+    if (d.parallel && d.parallel.warning) {
+      kids.push(
+        ui.col({ w: "full", gap: 4, pad: 8, radius: 6, fill: "status-warning-bg" }, [
+          ui.text(I18n.T("overview.parallelWarning"), { size: 11, color: "status-warning", wrap: true }),
+        ]),
+      );
+    }
+    if (d.config && d.config.profile) {
+      kids.push(ui.text(I18n.T("overview.profile", { name: d.config.profile }), { size: 11, color: "text-weak", wrap: true }));
+    }
+    if (d.config && d.config.switchEveryMinutes > 0) {
+      kids.push(
+        ui.text(
+          I18n.T("overview.schedule", {
+            minutes: d.config.switchEveryMinutes,
+            next: d.schedule && d.schedule.nextSwitchAt ? timeStr(d.schedule.nextSwitchAt) : "—",
+          }),
+          { size: 11, color: "text-weak", wrap: true },
+        ),
+      );
+    }
 
     if (observe) {
       kids.push(
@@ -845,6 +906,64 @@ module.exports = plugin.defineWindow((ctx) => {
     const rated = (Number(A.rated) || 0) + (Number(B.rated) || 0);
     kids.push(ui.text(rated > 0 ? I18n.T("res.qualityRated") + " " + (quality.note || "") : I18n.T("res.qualityNone"), { size: 11, color: "text-weak", wrap: true }));
 
+    const toolCls = (arm) => (arm && arm.tools && arm.tools.classes) || {};
+    const tA = toolCls(A);
+    const tB = toolCls(B);
+    const tCount = (x, k) => (x[k] && Number(x[k].calls)) || 0;
+    kids.push(
+      ui.text(
+        I18n.T("res.toolsLine", {
+          ar: tCount(tA, "read"),
+          aw: tCount(tA, "write"),
+          ash: tCount(tA, "shell"),
+          br: tCount(tB, "read"),
+          bw: tCount(tB, "write"),
+          bsh: tCount(tB, "shell"),
+        }),
+        { size: 11, color: "text-weak", wrap: true },
+      ),
+    );
+    const money4 = (v) => "$" + (Number(v) || 0).toFixed(4);
+    if (s.pricingConfigured) {
+      kids.push(
+        metricRow(
+          I18n.T("res.metricEstimatedCost"),
+          val(A, "avgEstimatedCost", money4),
+          val(B, "avgEstimatedCost", money4),
+          delta.avgEstimatedCost || "—",
+          deltaColor(delta.avgEstimatedCost),
+        ),
+      );
+      kids.push(
+        metricRow(
+          I18n.T("res.metricEstimatedGood"),
+          A.good ? money4(A.estimatedCostPerGoodTask) : "—",
+          B.good ? money4(B.estimatedCostPerGoodTask) : "—",
+          "—",
+        ),
+      );
+    }
+
+    const profiles = Array.isArray(s.profiles) ? s.profiles : [];
+    if (profiles.length) {
+      kids.push(labelText(I18n.T("res.profilesTitle"), { size: 12, color: "text-strong", weight: "semibold" }));
+      for (const p of profiles.slice(0, 10)) {
+        const current = d.config && d.config.profile && p.label === d.config.profile;
+        kids.push(
+          ui.text(
+            I18n.T("res.profileLine", {
+              label: p.label,
+              a: p.tasksA,
+              b: p.tasksB,
+              ta: p.tasksA ? fmtInt(p.avgTokensA) : "—",
+              tb: p.tasksB ? fmtInt(p.avgTokensB) : "—",
+            }),
+            { size: 11, color: current ? "text-strong" : "text-weak", wrap: true },
+          ),
+        );
+      }
+    }
+
     const models = Array.isArray(s.models) ? s.models : [];
     if (models.length > 1) {
       kids.push(labelText(I18n.T("res.modelsTitle"), { size: 12, color: "text-strong", weight: "semibold" }));
@@ -941,6 +1060,10 @@ module.exports = plugin.defineWindow((ctx) => {
     const kids = [];
     if (state.formDirty && !busy) kids.push(ui.badge({ text: I18n.T("form.dirty"), variant: "warning" }));
 
+    kids.push(labelText(I18n.T("field.profile"), { size: 12, color: "text-strong", weight: "semibold" }));
+    kids.push(ui.field({ key: "ab-lab:profile", editor: profileEditor, mono: true, placeholder: I18n.T("field.profilePlaceholder"), disabled: busy }));
+    kids.push(labelText(I18n.T("field.profileHint")));
+
     kids.push(labelText(I18n.T("field.plugins"), { size: 12, color: "text-strong", weight: "semibold" }));
     kids.push(
       ui.field({
@@ -967,6 +1090,14 @@ module.exports = plugin.defineWindow((ctx) => {
       ]),
     );
     kids.push(labelText(I18n.T("field.blockTasksHint")));
+
+    kids.push(labelText(I18n.T("field.switchEveryMinutes"), { size: 12, color: "text-strong", weight: "semibold" }));
+    kids.push(ui.field({ key: "ab-lab:minutes", editor: minutesEditor, mono: true, disabled: busy }));
+    kids.push(labelText(I18n.T("field.switchEveryMinutesHint")));
+
+    kids.push(labelText(I18n.T("field.pricing"), { size: 12, color: "text-strong", weight: "semibold" }));
+    kids.push(ui.field({ key: "ab-lab:pricing", editor: priceEditor, mono: true, placeholder: I18n.T("field.pricingPlaceholder"), disabled: busy }));
+    kids.push(labelText(I18n.T("field.pricingHint")));
 
     kids.push(
       ui.col({ gap: 4 }, [

@@ -13,6 +13,8 @@ import {
   stripJsonc,
   parseJsonc,
   normalizeConfig,
+  normalizePricing,
+  hasPricing,
   normalizeRating,
   experimentIdFor,
   packageName,
@@ -34,6 +36,15 @@ import {
   modelLabel,
   makePromptPreview,
   contentChars,
+  contentBytes,
+  byteLengthOf,
+  promptHashFor,
+  estimateTaskCost,
+  toolClass,
+  aggregateTools,
+  timeSwitchDue,
+  nextTimeSwitchAt,
+  rotationReason,
   createRuntime,
   applyEvent,
   rebuildRuntime,
@@ -73,9 +84,12 @@ function fullSession({
   armCheck = "ok",
   armMismatch = undefined,
   activeTested = [],
+  profile = undefined,
+  promptHash = undefined,
 } = {}) {
   const created = { t: 500, type: "session.created", sessionID: id, arm, model, directory: "E:/p", title: "T" }
   if (experimentId !== undefined) created.experimentId = experimentId
+  if (profile !== undefined) created.profile = profile
   const obs = {
     t: 510,
     type: "session.observe",
@@ -88,7 +102,16 @@ function fullSession({
   const evs = [created, obs]
   let ti = 0
   prompts.forEach((p, i) => {
-    evs.push({ t: p.t, type: "prompt", sessionID: id, preview: p.text, chars: p.text.length, ...(experimentId !== undefined ? { experimentId } : {}) })
+    evs.push({
+      t: p.t,
+      type: "prompt",
+      sessionID: id,
+      preview: p.text,
+      chars: p.text.length,
+      ...(experimentId !== undefined ? { experimentId } : {}),
+      ...(profile !== undefined ? { profile } : {}),
+      ...(p.promptHash || promptHash ? { promptHash: p.promptHash || promptHash } : {}),
+    })
     const s = steps[i] || steps[steps.length - 1]
     evs.push({ t: p.t + 100, type: "step", sessionID: id, sub: false, ...s, error: false, model })
     for (const tl of tools) evs.push({ t: p.t + 120, type: "tool", sessionID: id, sub: false, name: "shell", ...tl })
@@ -171,6 +194,35 @@ test("normalizeConfig: значения по умолчанию и ограни�
   assert.equal(normalizeConfig({ blockTasks: -5 }).blockTasks, 0)
   assert.equal(normalizeConfig({ promptPreviewChars: 60 }).promptPreviewChars, 60, "явно заданное старое значение сохраняется")
   assert.equal(normalizeConfig({ paused: "yes" }).paused, false)
+})
+
+test("normalizeConfig: расписание, профили и тариф стоимости", () => {
+  const d = normalizeConfig(undefined)
+  assert.equal(d.switchEveryMinutes, 0)
+  assert.equal(d.profile, "")
+  assert.deepEqual(d.profiles, {})
+  assert.deepEqual(d.pricing, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
+  assert.equal(hasPricing(d), false)
+
+  const c = normalizeConfig({
+    switchEveryMinutes: 99999,
+    profile: "  DCP + 2  ",
+    profiles: {
+      DCP: ["opencode-dcp@2.0.6", " opencode-dcp@2.0.6 ", "", 5],
+      "__proto__": ["x"],
+      Bad: "not-an-array",
+    },
+    pricing: { input: -2, output: 3.5, cacheRead: "bad", cacheWrite: 1e9 },
+  })
+  assert.equal(c.switchEveryMinutes, 10080)
+  assert.equal(normalizeConfig({ switchEveryMinutes: -5 }).switchEveryMinutes, 0)
+  assert.equal(normalizeConfig({ switchEveryMinutes: "abc" }).switchEveryMinutes, 0)
+  assert.equal(c.profile, "DCP + 2")
+  assert.deepEqual(c.profiles, { DCP: ["opencode-dcp@2.0.6"], Bad: [] })
+  assert.equal(Object.prototype.hasOwnProperty.call(c.profiles, "__proto__"), false)
+  assert.deepEqual(c.pricing, { input: 0, output: 3.5, cacheRead: 0, cacheWrite: 1000000 })
+  assert.equal(hasPricing(c), true)
+  assert.deepEqual(normalizePricing(null), { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
 })
 
 test("normalizeRating: good/bad/1-5 и мусор", () => {
@@ -345,6 +397,36 @@ test("плечи: порог по задачам blockTasks, 0 — выключ�
   const rr = rotateArm({ ...st, tokensInBlock: 999999, tasksInBlock: 10 }, no, 3)
   assert.equal(rr.switched, false)
   assert.equal(rr.state.arm, "A")
+})
+
+test("плечи: переключение по времени (switchEveryMinutes) на границе новой сессии", () => {
+  const cfg = normalizeConfig({
+    testedPlugins: ["@tarquinen/opencode-dcp@3.2.2"],
+    blockTokens: 1000000000,
+    blockTasks: 0,
+    switchEveryMinutes: 60,
+  })
+  const start = 1_000_000
+  let state = initialState(cfg, start)
+  assert.equal(timeSwitchDue(state, cfg, start + 59 * 60_000), false)
+  assert.equal(needsRotation(state, cfg, start + 59 * 60_000), false)
+  assert.equal(nextTimeSwitchAt(state, cfg), start + 60 * 60_000)
+  assert.equal(timeSwitchDue(state, cfg, start + 60 * 60_000), true)
+  assert.equal(rotationReason(state, cfg, start + 60 * 60_000), "time")
+  assert.equal(needsRotation(state, cfg, start + 60 * 60_000), true)
+  const rot = rotateArm(state, cfg, start + 60 * 60_000)
+  assert.equal(rot.switched, true)
+  assert.equal(rot.reason, "time")
+  assert.equal(rot.state.arm, "B")
+  assert.equal(rot.state.lastSwitchAt, start + 60 * 60_000)
+  assert.equal(nextTimeSwitchAt(rot.state, cfg), start + 120 * 60_000)
+  assert.equal(timeSwitchDue(rot.state, cfg, start + 119 * 60_000), false)
+  // без проверяемых плагинов расписание не переключает
+  const no = normalizeConfig({ testedPlugins: [], switchEveryMinutes: 1, blockTokens: 1000 })
+  const stNo = initialState(no, start)
+  assert.equal(timeSwitchDue(stNo, no, start + 3600_000), false)
+  assert.equal(needsRotation(stNo, no, start + 3600_000), false)
+  assert.equal(nextTimeSwitchAt(stNo, no), null)
 })
 
 test("normalizeState: v2 с тем же экспериментом восстанавливается; смена эксперимента/старый формат — сброс", () => {
@@ -785,6 +867,121 @@ test("отчёт: пауза отражается в предупреждени�
   assert.ok(markdown.includes("Измерения: **пауза**"))
 })
 
+test("инструменты: разбивка read/write/shell, байты и время", () => {
+  assert.equal(toolClass("read"), "read")
+  assert.equal(toolClass("read_file"), "read")
+  assert.equal(toolClass("grep"), "read")
+  assert.equal(toolClass("write"), "write")
+  assert.equal(toolClass("apply_patch"), "write")
+  assert.equal(toolClass("bash"), "shell")
+  assert.equal(toolClass("task"), "other")
+  assert.equal(contentBytes("привет"), 12, "UTF-8 байты, не символы")
+  assert.equal(contentChars("привет"), 6)
+  assert.equal(byteLengthOf({ a: "б" }), Buffer.byteLength(JSON.stringify({ a: "б" }), "utf8"))
+  assert.equal(promptHashFor("abc").length, 12)
+  assert.equal(promptHashFor("abc"), promptHashFor("abc"))
+  assert.notEqual(promptHashFor("abc"), promptHashFor("abcd"))
+  assert.equal(promptHashFor("  "), null)
+
+  const rt = createRuntime()
+  run(
+    [
+      { t: 500, type: "session.created", sessionID: "s", arm: "A", model: MODEL, directory: "E:/p" },
+      { t: 600, type: "prompt", sessionID: "s", promptHash: "h1", chars: 3 },
+      { t: 700, type: "tool", sessionID: "s", name: "read", chars: 100, bytes: 120, inputBytes: 10, durationMs: 50, ok: true },
+      { t: 710, type: "tool", sessionID: "s", name: "read", chars: 50, bytes: 70, inputBytes: 0, durationMs: 25, ok: false },
+      { t: 720, type: "tool", sessionID: "s", name: "write", chars: 0, bytes: 0, inputBytes: 400, durationMs: 30, ok: true },
+      { t: 730, type: "tool", sessionID: "s", name: "bash", chars: 200, bytes: 260, inputBytes: 20, durationMs: 100, ok: true },
+      { t: 800, type: "session.final", sessionID: "s" },
+    ],
+    rt,
+  )
+  const task = finalizedTasks(rt)[0]
+  assert.equal(task.toolCalls, 4)
+  assert.equal(task.tools.read.calls, 2)
+  assert.equal(task.tools.read.errors, 1)
+  assert.equal(task.tools.read.outputBytes, 190)
+  assert.equal(task.tools.read.durationMs, 75)
+  assert.equal(task.tools.write.inputBytes, 400)
+  assert.equal(task.tools.bash.outputBytes, 260)
+  const agg = aggregateTools([task])
+  assert.equal(agg.classes.read.calls, 2)
+  assert.equal(agg.classes.write.calls, 1)
+  assert.equal(agg.classes.shell.calls, 1)
+  assert.equal(agg.classes.shell.durationMs, 100)
+  const sum = summarizeArm([task], [], "A")
+  assert.equal(sum.tools.classes.read.outputBytes, 190)
+  assert.equal(sum.tools.byName.read.calls, 2)
+  const obsCfg = normalizeConfig({ testedPlugins: [] })
+  const report = buildReport({ config: obsCfg, state: initialState(obsCfg, 1), runtime: rt, generatedAt: 1, projectDir: "E:/p", version: VERSION })
+  assert.equal(report.summary.arms.A.tasks, 1)
+  assert.ok(report.markdown.includes("## 4. Инструменты (read / write / shell)"))
+  assert.ok(report.markdown.includes("| Чтение (read/grep/glob/list) | 2 | 1 | 190 | 10 | 0,1 |"))
+  assert.ok(report.markdown.includes("| Запись (write/edit/patch) | 1 | 0 | 0 | 400 | 0,0 |"))
+  assert.ok(report.markdown.includes("| Shell (bash/shell/exec) | 1 | 0 | 260 | 20 | 0,1 |"))
+  assert.equal(report.summary.arms.A.tools.classes.write.inputBytes, 400)
+})
+
+test("стоимость: оценка по тарифу отдельно от cost провайдера", () => {
+  const pricing = { input: 2, output: 10, cacheRead: 0.5, cacheWrite: 1 }
+  const baseCfg = normalizeConfig({ testedPlugins: [] })
+  const cfg = normalizeConfig({ ...baseCfg, pricing })
+  const step = { input: 1_000_000, output: 100_000, reasoning: 0, cacheRead: 200_000, cacheWrite: 0, cost: 0, latencyMs: 1000 }
+  const rt = createRuntime()
+  run(
+    fullSession({ id: "a1", arm: "A", prompts: [{ t: 1000, text: "a" }], steps: [step], tools: [], idleAt: 2000 }),
+    rt,
+  )
+  run([{ t: 3000, type: "rate", taskID: "a1:t1", rating: "good" }], rt)
+  const task = finalizedTasks(rt)[0]
+  assert.equal(estimateTaskCost(task, pricing), 3.1)
+  assert.equal(estimateTaskCost(task, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), 0)
+  const { markdown, summary } = buildReport({ config: cfg, state: initialState(cfg, 1), runtime: rt, generatedAt: 1, projectDir: "E:/p", version: VERSION })
+  assert.equal(summary.arms.A.tasks, 1)
+  assert.equal(summary.pricingConfigured, true)
+  assert.equal(summary.arms.A.totalCost, 0, "фактический cost провайдера не подменяется оценкой")
+  assert.equal(summary.arms.A.totalEstimatedCost, 3.1)
+  assert.equal(summary.arms.A.avgEstimatedCost, 3.1)
+  assert.equal(summary.arms.A.good, 1)
+  assert.equal(summary.arms.A.estimatedCostPerGoodTask, 3.1)
+  assert.ok(markdown.includes("Стоимость провайдера (cost), сумма"))
+  assert.ok(markdown.includes("| Оценка по тарифу, сумма | $3.1000 |"))
+  assert.ok(markdown.includes("| Оценка по тарифу на успешную задачу (good) | $3.1000 |"))
+  // без тарифа оценка отключена и в отчёт не выводится
+  const noPrice = buildReport({ config: baseCfg, state: initialState(baseCfg, 1), runtime: rt, generatedAt: 1, projectDir: "E:/p", version: VERSION })
+  assert.equal(noPrice.summary.pricingConfigured, false)
+  assert.equal(noPrice.markdown.includes("| Оценка по тарифу, сумма |"), false)
+  assert.ok(noPrice.markdown.includes("Стоимость провайдера (cost), сумма"))
+})
+
+test("профили и парные задачи: история не теряется при смене эксперимента", () => {
+  const rt = createRuntime()
+  const hash = promptHashFor("одинаковая задача")
+  const stepA = { input: 1000, output: 100, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0, latencyMs: 1000 }
+  const stepB = { input: 500, output: 50, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0, latencyMs: 900 }
+  run(fullSession({ id: "a1", arm: "A", experimentId: EXP2, profile: "DCP", promptHash: hash, prompts: [{ t: 1000, text: "одинаковая задача" }], steps: [stepA], tools: [], idleAt: 2000 }), rt)
+  run(fullSession({ id: "b1", arm: "B", experimentId: EXP2, profile: "DCP", promptHash: hash, prompts: [{ t: 3000, text: "одинаковая задача" }], steps: [stepB], tools: [], idleAt: 4000 }), rt)
+  run(fullSession({ id: "a2", arm: "A", experimentId: "exp-two", profile: "DCP+2", prompts: [{ t: 5000, text: "другая" }], steps: [stepA], tools: [], idleAt: 6000 }), rt)
+  const cfg = normalizeConfig({ testedPlugins: ["pkg@1.0.0"], blockTokens: 1000, profile: "DCP" })
+  assert.equal(experimentIdFor(cfg), EXP2)
+  const { markdown, summary } = buildReport({ config: cfg, state: initialState(cfg, 1), runtime: rt, generatedAt: 1, projectDir: "E:/p", version: VERSION })
+  assert.equal(summary.arms.A.tasks, 1)
+  assert.equal(summary.arms.B.tasks, 1)
+  assert.equal(summary.paired.pairs, 1)
+  assert.equal(summary.paired.avgDeltaTokens, -550)
+  assert.equal(summary.profiles.length, 2)
+  const dcp = summary.profiles.find((p) => p.label === "DCP")
+  const dcp2 = summary.profiles.find((p) => p.label === "DCP+2")
+  assert.equal(dcp.tasksA, 1)
+  assert.equal(dcp.tasksB, 1)
+  assert.equal(dcp2.tasksA, 1)
+  assert.equal(dcp2.tasksB, 0)
+  assert.ok(markdown.includes("## 6. Парные задачи и профили"))
+  assert.ok(markdown.includes("Парных задач (одинаковый SHA-1 хеш промпта и модель): 1"))
+  assert.ok(markdown.includes("DCP+2"))
+  assert.ok(markdown.includes("профиль `DCP`"))
+})
+
 // ------------------------------------------------------------------ RPC contract / package / privacy guard
 
 test("RPC-контракт: id, версия, методы и схемы", () => {
@@ -799,9 +996,11 @@ test("RPC-контракт: id, версия, методы и схемы", () =>
   }
   const save = RPC_DEFINITION.methods.saveConfig.input
   assert.equal(save.additionalProperties, false)
-  for (const key of ["testedPlugins", "blockTokens", "blockTasks", "startArm", "paused", "enabled", "promptPreviewChars"]) {
+  for (const key of ["testedPlugins", "blockTokens", "blockTasks", "switchEveryMinutes", "paused", "enabled", "promptPreviewChars", "profile", "pricing"]) {
     assert.ok(save.properties[key], `saveConfig.${key}`)
   }
+  assert.deepEqual(save.properties.pricing.properties.input.type, "number")
+  assert.equal(save.properties.pricing.additionalProperties, false)
   assert.deepEqual(save.properties.startArm.enum, ["A", "B"])
   assert.deepEqual(RPC_DEFINITION.methods.pause.input.required, ["paused"])
   assert.deepEqual(RPC_DEFINITION.methods.rate.input.required, ["rating"])
@@ -849,6 +1048,9 @@ test("GUI-манифест и локали: версия, capability server-rpc,
   assert.equal(gui.includes("renderControls("), false, "отдельная длинная карточка Controls убрана с обзора")
   assert.ok(gui.includes("statCol("), "быстрые ключевые цифры в обзоре")
   assert.ok(gui.includes("armValue("), "пустое плечо показывается как —, а не 0")
+  for (const s of ["minutesEditor", "profileEditor", "priceEditor", "overview.parallelWarning", "res.metricEstimatedCost", "res.profilesTitle"]) {
+    assert.ok(gui.includes(s), `GUI поддерживает ${s}`)
+  }
 })
 
 test("защита: в исходниках плагина нет сети, запуска процессов и eval; зависимости и файлы пакета корректны", () => {

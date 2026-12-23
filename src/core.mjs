@@ -2,7 +2,7 @@
 // Без сети, без файловой системы и без сторонних зависимостей (только встроенный node:crypto).
 import { createHash } from "node:crypto"
 
-export const VERSION = "0.3.5"
+export const VERSION = "0.4.0"
 export const DATA_VERSION = 2
 export const RPC_VERSION = 1
 export const MANAGED_MARKER = "AB-LAB MANAGED FILE (opencode-ab-lab)"
@@ -13,10 +13,14 @@ export const DEFAULT_CONFIG = {
   testedPlugins: [],
   blockTokens: 150000,
   blockTasks: 5,
+  switchEveryMinutes: 0,
   startArm: "A",
   manageProjectConfig: true,
   promptPreviewChars: 0,
   paused: false,
+  profile: "",
+  profiles: {},
+  pricing: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 }
 
 // Уровни готовности данных — ориентиры для интерфейса, НЕ статистическая значимость.
@@ -101,6 +105,50 @@ export function parseJsonc(src) {
 
 // ---------------------------------------------------------------- config
 
+function cleanProfileName(value) {
+  return typeof value === "string" ? value.trim().slice(0, 64) : ""
+}
+
+function safeKey(key) {
+  return key !== "__proto__" && key !== "prototype" && key !== "constructor"
+}
+
+function cleanProfiles(raw) {
+  const out = {}
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out
+  for (const key of Object.keys(raw).slice(0, 50)) {
+    if (!safeKey(key)) continue
+    const name = cleanProfileName(key)
+    if (!name) continue
+    const list = Array.isArray(raw[key])
+      ? raw[key].filter((x) => typeof x === "string").map((x) => x.trim()).filter(Boolean)
+      : []
+    out[name] = [...new Set(list)].slice(0, 50)
+  }
+  return out
+}
+
+function cleanPrice(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n < 0) return 0
+  return Math.min(1e6, n)
+}
+
+export function normalizePricing(raw) {
+  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}
+  return {
+    input: cleanPrice(r.input),
+    output: cleanPrice(r.output),
+    cacheRead: cleanPrice(r.cacheRead),
+    cacheWrite: cleanPrice(r.cacheWrite),
+  }
+}
+
+export function hasPricing(config) {
+  const p = normalizePricing(config && config.pricing)
+  return p.input > 0 || p.output > 0 || p.cacheRead > 0 || p.cacheWrite > 0
+}
+
 export function normalizeConfig(raw) {
   const r = raw && typeof raw === "object" ? raw : {}
   const tested = Array.isArray(r.testedPlugins)
@@ -109,15 +157,20 @@ export function normalizeConfig(raw) {
   const block = Number(r.blockTokens)
   const tasks = Number(r.blockTasks)
   const preview = Number(r.promptPreviewChars)
+  const every = Number(r.switchEveryMinutes)
   return {
     enabled: r.enabled !== false,
     testedPlugins: [...new Set(tested)],
     blockTokens: Number.isFinite(block) ? Math.max(1000, Math.min(1e9, Math.floor(block))) : DEFAULT_CONFIG.blockTokens,
     blockTasks: Number.isFinite(tasks) ? Math.max(0, Math.min(1000, Math.floor(tasks))) : DEFAULT_CONFIG.blockTasks,
+    switchEveryMinutes: Number.isFinite(every) ? Math.max(0, Math.min(10080, Math.floor(every))) : DEFAULT_CONFIG.switchEveryMinutes,
     startArm: r.startArm === "B" ? "B" : "A",
     manageProjectConfig: r.manageProjectConfig !== false,
     promptPreviewChars: Number.isFinite(preview) ? Math.max(0, Math.min(300, Math.floor(preview))) : DEFAULT_CONFIG.promptPreviewChars,
     paused: r.paused === true,
+    profile: cleanProfileName(r.profile),
+    profiles: cleanProfiles(r.profiles),
+    pricing: normalizePricing(r.pricing),
   }
 }
 
@@ -295,12 +348,40 @@ export function addBlockTasks(state, config, count = 1, now = 0) {
   return { ...state, tasksInBlock: (Number(state.tasksInBlock) || 0) + add, updatedAt: now }
 }
 
-/** Пора ли переключить плечо перед созданием новой корневой сессии: порог токенов ИЛИ порог задач. */
-export function needsRotation(state, config) {
-  if (!config.testedPlugins.length) return false
-  if ((Number(state.tokensInBlock) || 0) >= config.blockTokens) return true
+/** Сработало ли переключение по времени (интервал от последнего переключения/старта эксперимента). */
+export function timeSwitchDue(state, config, now = 0) {
+  const every = Number(config && config.switchEveryMinutes) || 0
+  if (!(every > 0) || !config || !Array.isArray(config.testedPlugins) || !config.testedPlugins.length) return false
+  if (!(Number(now) > 0) || !state) return false
+  const last = Number.isFinite(Number(state.lastSwitchAt)) && Number(state.lastSwitchAt) > 0 ? Number(state.lastSwitchAt) : 0
+  const anchor = last || Number(state.experimentStartedAt) || Number(state.createdAt) || 0
+  if (!(anchor > 0)) return false
+  return Number(now) - anchor >= every * 60_000
+}
+
+/** Момент следующего переключения по времени (или null, если расписание выключено/нельзя посчитать). */
+export function nextTimeSwitchAt(state, config) {
+  const every = Number(config && config.switchEveryMinutes) || 0
+  if (!(every > 0) || !config || !Array.isArray(config.testedPlugins) || !config.testedPlugins.length || !state) return null
+  const last = Number.isFinite(Number(state.lastSwitchAt)) && Number(state.lastSwitchAt) > 0 ? Number(state.lastSwitchAt) : 0
+  const anchor = last || Number(state.experimentStartedAt) || Number(state.createdAt) || 0
+  return anchor > 0 ? anchor + every * 60_000 : null
+}
+
+/** Причина переключения: time | tasks | tokens | null. */
+export function rotationReason(state, config, now = 0) {
+  if (!config || !Array.isArray(config.testedPlugins) || !config.testedPlugins.length) return null
+  const tokens = Number(state && state.tokensInBlock) || 0
+  if (tokens >= config.blockTokens) return "tokens"
   const blockTasks = Number(config.blockTasks) || 0
-  return blockTasks > 0 && (Number(state.tasksInBlock) || 0) >= blockTasks
+  if (blockTasks > 0 && (Number(state && state.tasksInBlock) || 0) >= blockTasks) return "tasks"
+  if (timeSwitchDue(state, config, now)) return "time"
+  return null
+}
+
+/** Пора ли переключить плечо перед созданием новой корневой сессии: токены/задачи ИЛИ интервал времени. */
+export function needsRotation(state, config, now = 0) {
+  return rotationReason(state, config, now) !== null
 }
 
 /**
@@ -310,10 +391,11 @@ export function needsRotation(state, config) {
 export function rotateArm(state, config, now = 0) {
   const tasksInBlock = Number(state.tasksInBlock) || 0
   if (!config.testedPlugins.length) {
-    return { state: { ...state, arm: "A", tokensInBlock: 0, tasksInBlock: 0, updatedAt: now }, switched: false, from: state.arm, to: "A", tokensSpent: 0, tasksSpent: 0 }
+    return { state: { ...state, arm: "A", tokensInBlock: 0, tasksInBlock: 0, updatedAt: now }, switched: false, from: state.arm, to: "A", tokensSpent: 0, tasksSpent: 0, reason: null }
   }
-  if (!needsRotation(state, config)) {
-    return { state: { ...state, updatedAt: now }, switched: false, from: state.arm, to: state.arm, tokensSpent: state.tokensInBlock, tasksSpent: tasksInBlock }
+  const reason = rotationReason(state, config, now)
+  if (reason === null) {
+    return { state: { ...state, updatedAt: now }, switched: false, from: state.arm, to: state.arm, tokensSpent: state.tokensInBlock, tasksSpent: tasksInBlock, reason: null }
   }
   const from = state.arm
   const to = otherArm(from)
@@ -324,6 +406,7 @@ export function rotateArm(state, config, now = 0) {
     to,
     tokensSpent: state.tokensInBlock,
     tasksSpent: tasksInBlock,
+    reason,
   }
 }
 
@@ -378,6 +461,59 @@ export function makePromptPreview(text, maxChars = 0) {
   return clean.slice(0, n).trimEnd() + "…"
 }
 
+/** Короткий SHA-1 хеш промпта для парных задач (сам текст не сохраняется). */
+export function promptHashFor(text) {
+  const s = String(text ?? "")
+  if (!s.trim()) return null
+  return createHash("sha1").update(s).digest("hex").slice(0, 12)
+}
+
+export function contentBytes(content) {
+  if (typeof content === "string") return Buffer.byteLength(content, "utf8")
+  if (!Array.isArray(content)) return 0
+  let total = 0
+  for (const block of content) {
+    if (typeof block === "string") {
+      total += Buffer.byteLength(block, "utf8")
+    } else if (block && typeof block === "object") {
+      if (block.type === "text" && typeof block.text === "string") total += Buffer.byteLength(block.text, "utf8")
+      else {
+        try {
+          total += Buffer.byteLength(JSON.stringify(block), "utf8")
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+  return total
+}
+
+export function byteLengthOf(value) {
+  if (value === null || value === undefined) return 0
+  if (typeof value === "string") return Buffer.byteLength(value, "utf8")
+  try {
+    return Buffer.byteLength(JSON.stringify(value), "utf8")
+  } catch {
+    return 0
+  }
+}
+
+/** Оценка стоимости задачи по заданному тарифу ($ за 1M токенов); не заменяет фактический cost провайдера. */
+export function estimateTaskCost(task, pricing) {
+  const p = normalizePricing(pricing)
+  if (!task) return 0
+  const n = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0)
+  return (
+    (n(task.input) * p.input +
+      n(task.output) * p.output +
+      n(task.reasoning) * p.output +
+      n(task.cacheRead) * p.cacheRead +
+      n(task.cacheWrite) * p.cacheWrite) /
+    1_000_000
+  )
+}
+
 export function contentChars(content) {
   if (typeof content === "string") return content.length
   if (!Array.isArray(content)) return 0
@@ -401,6 +537,15 @@ export function contentChars(content) {
 
 // ---------------------------------------------------------------- runtime reducer
 
+export function toolClass(name) {
+  const s = String(name ?? "").trim().toLowerCase()
+  if (!s) return "other"
+  if (/(^|[^a-z])(read|read_file|view|cat|open|grep|glob|search|list|ls|find)([^a-z]|$)/.test(s)) return "read"
+  if (/(^|[^a-z])(write|write_file|edit|multiedit|patch|apply_patch|replace|create)([^a-z]|$)/.test(s)) return "write"
+  if (/(^|[^a-z])(bash|shell|sh|exec|run|terminal|command|cmd|powershell)([^a-z]|$)/.test(s)) return "shell"
+  return "other"
+}
+
 function zeroCounters() {
   return {
     steps: 0,
@@ -416,6 +561,7 @@ function zeroCounters() {
     toolCalls: 0,
     toolOutputChars: 0,
     toolErrors: 0,
+    tools: {},
     compactions: 0,
     auxTokens: 0,
     auxCost: 0,
@@ -444,6 +590,7 @@ function ensureRoot(runtime, id, ev) {
       title: null,
       arm: ev && ev.arm === "B" ? "B" : "A",
       experimentId: ev && ev.experimentId !== undefined ? ev.experimentId : null,
+      profile: typeof ev?.profile === "string" && ev.profile ? ev.profile : null,
       inferred: true,
       startedAt: num(ev && ev.t),
       endedAt: null,
@@ -496,6 +643,7 @@ export function applyEvent(runtime, ev) {
           title: ev.title ?? null,
           arm: ev.arm === "B" ? "B" : "A",
           experimentId: ev.experimentId !== undefined ? ev.experimentId : null,
+          profile: typeof ev.profile === "string" && ev.profile ? ev.profile : null,
           inferred: false,
           startedAt: t,
           endedAt: null,
@@ -520,6 +668,7 @@ export function applyEvent(runtime, ev) {
         if (Array.isArray(ev.activeTested)) s.activeTested = ev.activeTested
         if (ev.arm === "A" || ev.arm === "B") s.arm = ev.arm
         if (ev.experimentId !== undefined && s.experimentId === null) s.experimentId = ev.experimentId
+        if (typeof ev.profile === "string" && ev.profile) s.profile = ev.profile
         if (typeof ev.parallel === "boolean") s.parallel = ev.parallel
       }
       return runtime
@@ -542,8 +691,10 @@ export function applyEvent(runtime, ev) {
         rootID: id,
         arm: s.arm,
         experimentId: s.experimentId !== null ? s.experimentId : ev.experimentId !== undefined ? ev.experimentId : null,
+        profile: s.profile ?? (typeof ev.profile === "string" && ev.profile ? ev.profile : null),
         promptPreview: typeof ev.preview === "string" ? ev.preview : "",
         promptChars: num(ev.chars),
+        promptHash: typeof ev.promptHash === "string" && ev.promptHash ? ev.promptHash : null,
         startedAt: t,
         endedAt: null,
         model: s.model ?? null,
@@ -616,10 +767,24 @@ export function applyEvent(runtime, ev) {
       const s = ensureRoot(runtime, id, ev)
       const task = currentTask(s)
       const chars = num(ev.chars)
+      const bytes = num(ev.bytes)
+      const inputBytes = num(ev.inputBytes)
+      const durationMs = num(ev.durationMs)
+      const name = typeof ev.name === "string" && ev.name.trim() ? ev.name.trim() : "?"
+      const cls = toolClass(name)
       for (const o of task ? [s, task] : [s]) {
         o.toolCalls += 1
         o.toolOutputChars += chars
         if (ev.ok === false) o.toolErrors += 1
+        if (!o.tools || typeof o.tools !== "object") o.tools = {}
+        const agg = o.tools[name] || (o.tools[name] = { class: cls, calls: 0, errors: 0, outputChars: 0, outputBytes: 0, inputBytes: 0, durationMs: 0 })
+        agg.class = cls
+        agg.calls += 1
+        agg.outputChars += chars
+        agg.outputBytes += bytes
+        agg.inputBytes += inputBytes
+        agg.durationMs += durationMs
+        if (ev.ok === false) agg.errors += 1
       }
       return runtime
     }
@@ -677,6 +842,7 @@ function sessionRow(s) {
     sessionID: s.sessionID,
     arm: s.arm,
     experimentId: s.experimentId ?? null,
+    profile: s.profile ?? null,
     title: s.title,
     directory: s.directory,
     agent: s.agent,
@@ -714,12 +880,14 @@ function taskRow(s, task) {
     sessionID: task.sessionID,
     arm: task.arm,
     experimentId: task.experimentId !== undefined && task.experimentId !== null ? task.experimentId : s.experimentId ?? null,
+    profile: task.profile ?? s.profile ?? null,
     model: task.model,
     agent: task.agent,
     startedAt: task.startedAt,
     endedAt: task.endedAt,
     promptPreview: task.promptPreview,
     promptChars: task.promptChars,
+    promptHash: task.promptHash ?? null,
     steps: task.steps,
     subSteps: task.subSteps,
     input: task.input,
@@ -736,6 +904,7 @@ function taskRow(s, task) {
     toolCalls: task.toolCalls,
     toolOutputChars: task.toolOutputChars,
     toolErrors: task.toolErrors,
+    tools: task.tools || {},
     compactions: task.compactions,
     errorSteps: task.errorSteps,
     quality: task.quality ?? null,
@@ -823,11 +992,54 @@ function avgBy(rows, key) {
   return rows.length ? sumBy(rows, key) / rows.length : 0
 }
 
+function percentile(values, q) {
+  const a = values.filter((v) => Number.isFinite(v)).sort((x, y) => x - y)
+  if (!a.length) return 0
+  const pos = Math.min(a.length - 1, Math.max(0, Math.ceil(q * a.length) - 1))
+  return a[pos]
+}
+
+function ci95Half(values) {
+  const a = values.filter((v) => Number.isFinite(v))
+  if (a.length < 2) return 0
+  const mean = a.reduce((s, v) => s + v, 0) / a.length
+  const variance = a.reduce((s, v) => s + (v - mean) ** 2, 0) / (a.length - 1)
+  return 1.96 * Math.sqrt(variance / a.length)
+}
+
+function emptyToolClass() {
+  return { calls: 0, errors: 0, outputChars: 0, outputBytes: 0, inputBytes: 0, durationMs: 0 }
+}
+
+export function aggregateTools(tasks) {
+  const classes = { read: emptyToolClass(), write: emptyToolClass(), shell: emptyToolClass(), other: emptyToolClass() }
+  const byName = {}
+  for (const t of tasks || []) {
+    const tools = t && t.tools && typeof t.tools === "object" ? t.tools : {}
+    for (const name of Object.keys(tools)) {
+      const src = tools[name]
+      if (!src || typeof src !== "object") continue
+      const cls = toolClass(src.class || name)
+      const dstClass = classes[cls] || classes.other
+      const dstName = byName[name] || (byName[name] = { name, class: cls, ...emptyToolClass() })
+      for (const dst of [dstClass, dstName]) {
+        dst.calls += Number(src.calls) || 0
+        dst.errors += Number(src.errors) || 0
+        dst.outputChars += Number(src.outputChars) || 0
+        dst.outputBytes += Number(src.outputBytes) || 0
+        dst.inputBytes += Number(src.inputBytes) || 0
+        dst.durationMs += Number(src.durationMs) || 0
+      }
+    }
+  }
+  return { classes, byName }
+}
+
 function modelOf(task) {
   return task.model || "—"
 }
 
-export function summarizeArm(tasks, sessions, arm) {
+export function summarizeArm(tasks, sessions, arm, pricing = null) {
   const ts = tasks.filter((t) => t.arm === arm)
   const sessionIDs = new Set(ts.map((t) => t.sessionID))
   const totalIn = sumBy(ts, "input")
@@ -836,16 +1048,29 @@ export function summarizeArm(tasks, sessions, arm) {
   const totalTokens = sumBy(ts, "totalTokens")
   const ratedTasks = ts.filter((t) => t.quality !== null && t.quality !== undefined)
   const numericRated = ratedTasks.filter((t) => typeof t.quality === "number")
+  const tokenValues = ts.map((t) => t.totalTokens)
+  const freshValues = ts.map((t) => t.freshTokens)
+  const latencyValues = ts.map((t) => t.latencyMs)
+  const priced = hasPricing({ pricing })
+  const estCosts = ts.map((t) => estimateTaskCost(t, pricing))
+  const totalEstimatedCost = estCosts.reduce((a, v) => a + v, 0)
+  const good = ratedTasks.filter((t) => t.quality === "good").length
+  const bad = ratedTasks.filter((t) => t.quality === "bad").length
+  const totalCost = sumBy(ts, "cost")
   return {
     arm,
     tasks: ts.length,
     sessions: sessionIDs.size,
     totalTokens,
     freshTokens: sumBy(ts, "freshTokens"),
-    medianTokensPerTask: median(ts.map((t) => t.totalTokens)),
+    medianTokensPerTask: median(tokenValues),
+    p95TokensPerTask: percentile(tokenValues, 0.95),
+    tokensCi95Half: ci95Half(tokenValues),
     avgTokensPerTask: avgBy(ts, "totalTokens"),
     avgFreshPerTask: avgBy(ts, "freshTokens"),
-    medianFreshPerTask: median(ts.map((t) => t.freshTokens)),
+    medianFreshPerTask: median(freshValues),
+    p95FreshPerTask: percentile(freshValues, 0.95),
+    freshCi95Half: ci95Half(freshValues),
     avgInput: avgBy(ts, "input"),
     avgCacheRead: avgBy(ts, "cacheRead"),
     avgCacheWrite: avgBy(ts, "cacheWrite"),
@@ -859,17 +1084,24 @@ export function summarizeArm(tasks, sessions, arm) {
     avgToolCalls: avgBy(ts, "toolCalls"),
     avgToolOutputChars: avgBy(ts, "toolOutputChars"),
     avgToolErrors: avgBy(ts, "toolErrors"),
+    tools: aggregateTools(ts),
     avgCompactions: avgBy(ts, "compactions"),
     avgErrorSteps: avgBy(ts, "errorSteps"),
     avgLatencyMs: avgBy(ts, "latencyMs"),
-    medianLatencyMs: median(ts.map((t) => t.latencyMs)),
+    medianLatencyMs: median(latencyValues),
+    p95LatencyMs: percentile(latencyValues, 0.95),
     avgStepLatencyMs: avgBy(ts, "stepLatencyMs"),
     auxTokens: (sessions || []).filter((s) => s.arm === arm).reduce((a, s) => a + (s.auxTokens || 0), 0),
-    totalCost: sumBy(ts, "cost"),
+    totalCost,
     avgCost: avgBy(ts, "cost"),
+    pricingConfigured: priced,
+    totalEstimatedCost: priced ? totalEstimatedCost : 0,
+    avgEstimatedCost: priced && ts.length ? totalEstimatedCost / ts.length : 0,
+    costPerGoodTask: good > 0 ? totalCost / good : 0,
+    estimatedCostPerGoodTask: priced && good > 0 ? totalEstimatedCost / good : 0,
     rated: ratedTasks.length,
-    good: ratedTasks.filter((t) => t.quality === "good").length,
-    bad: ratedTasks.filter((t) => t.quality === "bad").length,
+    good,
+    bad,
     avgQuality: numericRated.length ? numericRated.reduce((a, t) => a + t.quality, 0) / numericRated.length : 0,
     models: [...new Set(ts.map((t) => t.model).filter(Boolean))],
   }
@@ -878,8 +1110,10 @@ export function summarizeArm(tasks, sessions, arm) {
 export const DELTA_ROWS = [
   { key: "avgTokensPerTask", label: "Токенов на задачу (среднее)", kind: "num" },
   { key: "medianTokensPerTask", label: "Токенов на задачу (медиана)", kind: "num" },
+  { key: "p95TokensPerTask", label: "Токенов на задачу (p95)", kind: "num" },
   { key: "avgFreshPerTask", label: "Свежие токены (input+output+reasoning) на задачу", kind: "num" },
   { key: "medianFreshPerTask", label: "Свежие токены на задачу (медиана)", kind: "num" },
+  { key: "p95FreshPerTask", label: "Свежие токены на задачу (p95)", kind: "num" },
   { key: "avgInput", label: "Входные токены (без кэша), среднее", kind: "num" },
   { key: "avgCacheRead", label: "Токены из кэша, среднее", kind: "num" },
   { key: "avgCacheWrite", label: "Запись в кэш, среднее", kind: "num" },
@@ -897,6 +1131,7 @@ export const DELTA_ROWS = [
   { key: "avgCompactions", label: "Компакций на задачу", kind: "num" },
   { key: "avgLatencyMs", label: "Время задачи, мс (среднее)", kind: "num" },
   { key: "medianLatencyMs", label: "Время задачи, мс (медиана)", kind: "num" },
+  { key: "p95LatencyMs", label: "Время задачи, мс (p95)", kind: "num" },
 ]
 
 function fmtInt(n) {
@@ -908,6 +1143,12 @@ function fmtDec(n, digits = 1) {
   const v = Number(n)
   if (!Number.isFinite(v)) return "—"
   return v.toFixed(digits).replace(".", ",")
+}
+
+function fmtMoney(n) {
+  const v = Number(n)
+  if (!Number.isFinite(v)) return "—"
+  return "$" + v.toFixed(4)
 }
 
 function fmtMetric(value, kind) {
@@ -1017,9 +1258,92 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
     const ids = new Set(taskList.map((t) => t.sessionID))
     return sessions.filter((s) => ids.has(s.sessionID))
   }
-  const summarize = (taskList, arm) => summarizeArm(taskList, sessionsFor(taskList), arm)
+  const summarize = (taskList, arm) => summarizeArm(taskList, sessionsFor(taskList), arm, config.pricing)
   const A = summarize(headlineClean, "A")
   const B = summarize(headlineClean, "B")
+  const priced = hasPricing(config)
+
+  // Парные задачи: одинаковый SHA-1 хеш промпта и модель, по одной задаче на плечо.
+  const pairBuckets = new Map()
+  for (const t of cleanAll) {
+    if (!t.promptHash) continue
+    const key = t.promptHash + "|" + modelOf(t)
+    let b = pairBuckets.get(key)
+    if (!b) {
+      b = { A: [], B: [] }
+      pairBuckets.set(key, b)
+    }
+    if (t.arm === "A") b.A.push(t)
+    else if (t.arm === "B") b.B.push(t)
+  }
+  const pairs = []
+  for (const b of pairBuckets.values()) {
+    b.A.sort((x, y) => x.startedAt - y.startedAt)
+    b.B.sort((x, y) => x.startedAt - y.startedAt)
+    const n = Math.min(b.A.length, b.B.length)
+    for (let i = 0; i < n; i++) pairs.push([b.A[i], b.B[i]])
+  }
+  const paired = {
+    pairs: pairs.length,
+    avgDeltaTokens: pairs.length ? pairs.reduce((s, [a, b]) => s + (b.totalTokens - a.totalTokens), 0) / pairs.length : 0,
+    avgDeltaFresh: pairs.length ? pairs.reduce((s, [a, b]) => s + (b.freshTokens - a.freshTokens), 0) / pairs.length : 0,
+    avgDeltaLatencyMs: pairs.length ? pairs.reduce((s, [a, b]) => s + (b.latencyMs - a.latencyMs), 0) / pairs.length : 0,
+  }
+
+  // Накопленная история по профилям/экспериментам: смена набора плагинов не теряет прошлые задачи.
+  const profileMap = new Map()
+  for (const t of allTasks) {
+    const label = t.profile || (t.experimentId ? t.experimentId : "—")
+    let p = profileMap.get(label)
+    if (!p) {
+      p = {
+        label,
+        profile: t.profile || null,
+        experimentIds: new Set(),
+        tasksA: 0,
+        tasksB: 0,
+        tokensA: 0,
+        tokensB: 0,
+        costA: 0,
+        costB: 0,
+        estimatedA: 0,
+        estimatedB: 0,
+        firstAt: t.startedAt,
+        lastAt: t.startedAt,
+      }
+      profileMap.set(label, p)
+    }
+    p.experimentIds.add(t.experimentId || "—")
+    p.firstAt = Math.min(p.firstAt, t.startedAt)
+    p.lastAt = Math.max(p.lastAt, t.startedAt)
+    const est = priced ? estimateTaskCost(t, config.pricing) : 0
+    if (t.arm === "A") {
+      p.tasksA += 1
+      p.tokensA += Number(t.totalTokens) || 0
+      p.costA += Number(t.cost) || 0
+      p.estimatedA += est
+    } else {
+      p.tasksB += 1
+      p.tokensB += Number(t.totalTokens) || 0
+      p.costB += Number(t.cost) || 0
+      p.estimatedB += est
+    }
+  }
+  const profiles = [...profileMap.values()]
+    .map((p) => ({
+      label: p.label,
+      profile: p.profile,
+      experimentIds: [...p.experimentIds],
+      tasksA: p.tasksA,
+      tasksB: p.tasksB,
+      avgTokensA: p.tasksA ? p.tokensA / p.tasksA : 0,
+      avgTokensB: p.tasksB ? p.tokensB / p.tasksB : 0,
+      totalCost: p.costA + p.costB,
+      totalEstimatedCost: priced ? p.estimatedA + p.estimatedB : 0,
+      firstAt: p.firstAt,
+      lastAt: p.lastAt,
+    }))
+    .sort((a, b) => b.lastAt - a.lastAt)
 
   const models = cleanModels.map((model) => {
     const sub = cleanAll.filter((t) => modelOf(t) === model)
@@ -1079,7 +1403,8 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
   lines.push("")
   lines.push(`- Сформирован: ${isoLocal(generatedAt)}`)
   lines.push(`- Проект: \`${projectDir || "—"}\``)
-  lines.push(`- Эксперимент: ${experimentId ? `\`${experimentId}\`` : "— (наблюдение, без проверяемых плагинов)"}${config.testedPlugins.length ? " · плагины B: " + config.testedPlugins.map((p) => `\`${p}\``).join(", ") : ""}`)
+  const profileLabel = config.profile ? ` · профиль \`${config.profile}\`` : ""
+  lines.push(`- Эксперимент: ${experimentId ? `\`${experimentId}\`` : "— (наблюдение, без проверяемых плагинов)"}${profileLabel}${config.testedPlugins.length ? " · плагины B: " + config.testedPlugins.map((p) => `\`${p}\``).join(", ") : ""}`)
   lines.push(`- Время всех замеров: ${expTasks.length} задач (в сравнении ${A.tasks + B.tasks}, исключено ${excludedTotal}${notComparable > 0 ? `, вне сводки из-за несопоставимых моделей ${notComparable}` : ""})`)
   lines.push(`- Модели в замерах: ${modelsInExperiment.length ? modelsInExperiment.join(", ") : "пока нет данных"}`)
   lines.push(`- Плечо A: стандартная работа, без проверяемых плагинов (базовый замер)`)
@@ -1109,6 +1434,13 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
     lines.push(`| ${row.label} | ${fmtMetric(A[row.key], row.kind)} | ${fmtMetric(B[row.key], row.kind)} | ${deltaCell(row.key, row.kind)} |`)
   }
   lines.push(`| Aux-токены (заголовок/компакция), сумма | ${fmtInt(A.auxTokens)} | ${fmtInt(B.auxTokens)} | ${deltaCell("auxTokens", "num")} |`)
+  lines.push(`| 95% ДИ средних токенов/задачу (±) | ${A.tasks > 1 ? "±" + fmtInt(A.tokensCi95Half) : "—"} | ${B.tasks > 1 ? "±" + fmtInt(B.tokensCi95Half) : "—"} | — |`)
+  lines.push(`| Стоимость провайдера (cost), сумма | ${fmtMoney(A.totalCost)} | ${fmtMoney(B.totalCost)} | ${comparablePair ? fmtDelta(A.totalCost, B.totalCost, "num") : "—"} |`)
+  if (priced) {
+    lines.push(`| Оценка по тарифу, сумма | ${fmtMoney(A.totalEstimatedCost)} | ${fmtMoney(B.totalEstimatedCost)} | ${comparablePair ? fmtDelta(A.totalEstimatedCost, B.totalEstimatedCost, "num") : "—"} |`)
+    lines.push(`| Оценка по тарифу на задачу | ${fmtMoney(A.avgEstimatedCost)} | ${fmtMoney(B.avgEstimatedCost)} | ${comparablePair ? fmtDelta(A.avgEstimatedCost, B.avgEstimatedCost, "num") : "—"} |`)
+    lines.push(`| Оценка по тарифу на успешную задачу (good) | ${A.good ? fmtMoney(A.estimatedCostPerGoodTask) : "—"} | ${B.good ? fmtMoney(B.estimatedCostPerGoodTask) : "—"} | — |`)
+  }
   lines.push(`| Оценено задач (good / bad) | ${A.rated} (${A.good} / ${A.bad}) | ${B.rated} (${B.good} / ${B.bad}) | — |`)
   lines.push(`| Средняя оценка (1–5) | ${A.avgQuality ? fmtDec(A.avgQuality, 2) : "—"} | ${B.avgQuality ? fmtDec(B.avgQuality, 2) : "—"} | ${A.avgQuality && B.avgQuality ? fmtDelta(A.avgQuality, B.avgQuality, "num") : "—"} |`)
   lines.push("")
@@ -1126,7 +1458,44 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
     lines.push("Сводка B−A в разделе 2 считается только по моделям, которые есть в обоих плечах. Задачи на других моделях видны здесь и не смешиваются с основной сводкой.")
   }
   lines.push("")
-  lines.push("## 4. Задачи по порядку (текущий эксперимент)")
+  lines.push("## 4. Инструменты (read / write / shell)")
+  lines.push("")
+  const toolClasses = [
+    ["read", "Чтение (read/grep/glob/list)"],
+    ["write", "Запись (write/edit/patch)"],
+    ["shell", "Shell (bash/shell/exec)"],
+    ["other", "Прочие"],
+  ]
+  lines.push("| Категория | Вызовов A | Ошибок A | Байт вывода A | Байт входа A | Время A, с | Вызовов B | Ошибок B | Байт вывода B | Байт входа B | Время B, с |")
+  lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+  for (const [key, label] of toolClasses) {
+    const ta = A.tools.classes[key] || emptyToolClass()
+    const tb = B.tools.classes[key] || emptyToolClass()
+    lines.push(
+      `| ${label} | ${ta.calls} | ${ta.errors} | ${ta.outputBytes} | ${ta.inputBytes} | ${fmtDec(ta.durationMs / 1000, 1)} | ${tb.calls} | ${tb.errors} | ${tb.outputBytes} | ${tb.inputBytes} | ${fmtDec(tb.durationMs / 1000, 1)} |`,
+    )
+  }
+  const toolNames = [...new Set([...Object.keys(A.tools.byName), ...Object.keys(B.tools.byName)])].sort((x, y) => {
+    const ax = (A.tools.byName[x]?.calls || 0) + (B.tools.byName[x]?.calls || 0)
+    const ay = (A.tools.byName[y]?.calls || 0) + (B.tools.byName[y]?.calls || 0)
+    return ay - ax || x.localeCompare(y)
+  })
+  if (toolNames.length) {
+    lines.push("")
+    lines.push("| Инструмент | Класс | Вызовов A | Ошибок A | Байт вывода A | Байт входа A | Время A, с | Вызовов B | Ошибок B | Байт вывода B | Байт входа B | Время B, с |")
+    lines.push("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for (const name of toolNames.slice(0, 30)) {
+      const ta = A.tools.byName[name] || { class: toolClass(name), ...emptyToolClass() }
+      const tb = B.tools.byName[name] || { class: toolClass(name), ...emptyToolClass() }
+      lines.push(
+        `| ${sanitizeCell(name, 40)} | ${ta.class} | ${ta.calls} | ${ta.errors} | ${ta.outputBytes} | ${ta.inputBytes} | ${fmtDec(ta.durationMs / 1000, 1)} | ${tb.calls} | ${tb.errors} | ${tb.outputBytes} | ${tb.inputBytes} | ${fmtDec(tb.durationMs / 1000, 1)} |`,
+      )
+    }
+  }
+  lines.push("")
+  lines.push("Примечание: байты вывода считаются по содержимому результата инструмента (для `read` это оценка прочитанного); байты входа — по аргументам вызова, если хост их передаёт (для `write`/`edit` это оценка записанного). Время — суммарная длительность вызовов.")
+  lines.push("")
+  lines.push("## 5. Задачи по порядку (текущий эксперимент)")
   lines.push("")
   if (!expTasks.length) {
     lines.push("Завершённых задач пока нет.")
@@ -1146,7 +1515,29 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
     })
   }
   lines.push("")
-  lines.push("## 5. Запрос для ИИ-анализа")
+  lines.push("## 6. Парные задачи и профили")
+  lines.push("")
+  if (paired.pairs > 0) {
+    lines.push(`Парных задач (одинаковый SHA-1 хеш промпта и модель): ${paired.pairs}. Средняя разница B−A: токены ${fmtInt(paired.avgDeltaTokens)}, свежие ${fmtInt(paired.avgDeltaFresh)}, время ${fmtDec(paired.avgDeltaLatencyMs / 1000, 1)} с.`)
+  } else {
+    lines.push("Парных задач пока нет: для пары нужны одинаковый промпт (совпадает SHA-1 хеш) и одна модель в обоих плечах.")
+  }
+  lines.push("")
+  lines.push("### Профили и накопленная история")
+  lines.push("")
+  if (profiles.length) {
+    lines.push("| Профиль / эксперимент | Экспериментов | Задач A | Задач B | Токенов/задачу A | Токенов/задачу B | Cost, сумма | Оценка по тарифу | Последняя задача |")
+    lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---|")
+    for (const p of profiles) {
+      lines.push(
+        `| ${sanitizeCell(p.label, 40)} | ${p.experimentIds.length} | ${p.tasksA} | ${p.tasksB} | ${p.tasksA ? fmtInt(p.avgTokensA) : "—"} | ${p.tasksB ? fmtInt(p.avgTokensB) : "—"} | ${fmtMoney(p.totalCost)} | ${priced ? fmtMoney(p.totalEstimatedCost) : "—"} | ${isoLocal(p.lastAt)} |`,
+      )
+    }
+  } else {
+    lines.push("Истории по профилям пока нет.")
+  }
+  lines.push("")
+  lines.push("## 7. Запрос для ИИ-анализа")
   lines.push("")
   lines.push("Скопируй этот отчёт целиком (или файл `report.md`) и отправь ИИ вместе с текстом ниже:")
   lines.push("")
@@ -1158,6 +1549,8 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
   const markdown = lines.join("\n")
   const delta = {}
   for (const row of DELTA_ROWS) delta[row.key] = comparablePair ? fmtDelta(A[row.key], B[row.key], row.kind) : "—"
+  delta.totalEstimatedCost = priced && comparablePair ? fmtDelta(A.totalEstimatedCost, B.totalEstimatedCost, "num") : "—"
+  delta.avgEstimatedCost = priced && comparablePair ? fmtDelta(A.avgEstimatedCost, B.avgEstimatedCost, "num") : "—"
   const summary = {
     tool: "opencode-ab-lab",
     version,
@@ -1173,6 +1566,10 @@ export function buildReport({ config, state, runtime, generatedAt = Date.now(), 
     delta,
     readiness,
     models,
+    paired,
+    profiles,
+    pricingConfigured: priced,
+    pricing: config.pricing,
     quality: {
       note: qualityNote,
       A: { rated: A.rated, good: A.good, bad: A.bad, avgScore: A.avgQuality },

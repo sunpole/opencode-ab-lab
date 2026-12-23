@@ -1,6 +1,6 @@
 {
   "name": "opencode-ab-lab",
-  "version": "0.3.5",
+  "version": "0.4.0",
   "description": "OpenCode V2 A/B testing lab for optimization plugins: automatic arm switching, local token/step/latency logs, AI-readable report, CLI and MCP",
   "license": "MIT",
   "author": "Anton Mahomedov (sunpole) (https://github.com/sunpole)",
