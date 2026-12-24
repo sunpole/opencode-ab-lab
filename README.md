@@ -4,7 +4,7 @@
 
 **An unofficial server + GUI plugin for OpenCode V2 / OpenCode Desktop** (`opencode-ab-lab`) — automatically compares work without optimization plugins (arm A) and with them (arm B) during normal use, stores local logs, and writes an AI-readable report. The server part runs in the OpenCode server that serves OpenCode Desktop (the OpenCode CLI connected to that server loads it as well); the GUI part adds an indicator and a side panel to OpenCode Desktop. OpenCode and OpenCode Desktop are developed by the OpenCode team ([opencode.ai](https://opencode.ai)); this plugin is not affiliated with or endorsed by the OpenCode team.
 
-**Status:** public repository, version 0.4.0, MIT License. npm publication: 0.3.5 is the current published release (`latest`); 0.4.0 is prepared and pending publication. Automated tests: 66/66 pass (`npm test`); live lab smoke test A=1/B=1 with `opencode-dcp@2.0.6` is recorded in [docs/LAB_TEST.md](docs/LAB_TEST.md). Full multi-task A/B (3+ tasks per arm), complete visual Desktop confirmation and interactive TUI commands remain pending.
+**Status:** public repository, version 0.4.0, MIT License. npm publication: 0.4.0 is the current published release (`latest`, published 2026-12-23; tarball matches HEAD `1101834`). GitHub release `v0.4.0` published 2026-12-24. Automated tests: 66/66 pass (`npm test`); live lab smoke test A=1/B=1 with `opencode-dcp@2.0.6` is recorded in [docs/LAB_TEST.md](docs/LAB_TEST.md). Full multi-task A/B (3+ tasks per arm), complete visual Desktop confirmation and interactive TUI commands remain pending.
 
 ## Why use it
 
@@ -23,11 +23,11 @@
 Requires OpenCode Desktop 2.6.6+ for the GUI panel (GUI plugin contract `1.22`) and OpenCode 2.6.6+ with the server plugin API 2.5+ for the server part:
 
 ```sh
-opencode plugin add opencode-ab-lab@0.4.0     # from npm (pending 0.4.0 publication; npm latest is 0.3.5)
+opencode plugin add opencode-ab-lab@0.4.0     # from npm (latest 0.4.0)
 opencode plugin add github:sunpole/opencode-ab-lab   # or directly from GitHub
 ```
 
-To pin a GitHub release: `opencode plugin add github:sunpole/opencode-ab-lab#v0.4.0` (after the 0.4.0 tag is published).
+To pin a GitHub release: `opencode plugin add github:sunpole/opencode-ab-lab#v0.4.0` (tag `v0.4.0` published 2026-12-24).
 
 Check that the plugin is active: `opencode plugin list` should show `u-ab-lab`. OpenCode reloads plugins automatically; use `/reload` or `opencode service restart` if needed. On first launch OpenCode Desktop asks to approve the GUI part — it requests only the `server-rpc` capability (no network). The indicator `AB Lab · A · 30%` appears in the session header; click it or run the `AB Lab` command to open the side panel.
 
@@ -181,7 +181,7 @@ Work as usual, one task per new session. The first sessions run in arm A; once t
 
 ## Development and tests
 
-Requirements: Node.js 20+. There is no build step: `src/index.ts` is loaded directly by the OpenCode server and imports pure logic from `src/core.mjs` and safe file writes from `src/fs-store.mjs`; the GUI part `gui/init.js` is plain CommonJS loaded by OpenCode Desktop (contract `1.22`). Communication goes through RPC `u-ab-lab` (`src/rpc-contract.mjs`, `src/rpc.ts`). The CLI/MCP layer lives in `bin/` (zero dependencies; only `node:` built-ins and the local server RPC) and is documented in `docs/API.md`. What was verified for 0.3.4 (published) and 0.3.5 (local audit branch) is recorded in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+Requirements: Node.js 20+. There is no build step: `src/index.ts` is loaded directly by the OpenCode server and imports pure logic from `src/core.mjs` and safe file writes from `src/fs-store.mjs`; the GUI part `gui/init.js` is plain CommonJS loaded by OpenCode Desktop (contract `1.22`). Communication goes through RPC `u-ab-lab` (`src/rpc-contract.mjs`, `src/rpc.ts`). The CLI/MCP layer lives in `bin/` (zero dependencies; only `node:` built-ins and the local server RPC) and is documented in `docs/API.md`. What was verified for 0.3.4/0.3.5 (published) and 0.4.0 (published 2026-12-23; npm tarball matches HEAD) is recorded in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ```sh
 git clone https://github.com/sunpole/opencode-ab-lab.git
@@ -197,7 +197,7 @@ Versioning: `package.json` is the single source of truth. After adding a `CHANGE
 
 ## Known validation limits
 
-- **Verified:** 66/66 deterministic tests (including GUI guards: `pad` instead of `p`, `status-info-bg`, contextual `feedback`, `hdr.filter(Boolean)`, three tabs, `statCol`/`armValue`, no old `renderControls`, project-switch race; subscription-race CASE-0027 and 0.4.0 integration of schedule/profile/prompt hash/tool bytes/parallel warning; fs-store `.bak`, fallback crash and event-log archive tests; project isolation; report delta “—” when one arm has no tasks); live checks of 0.3.0/0.3.4/0.3.5 on OpenCode 2.6.6; 0.3.5 published, installed globally and loaded in the real profile; live lab smoke A=1/B=1 with `opencode-dcp@2.0.6` in [docs/LAB_TEST.md](docs/LAB_TEST.md); detailed records in [docs/VERIFICATION.md](docs/VERIFICATION.md). Live visual confirmation of 0.4.0, a full multi-task A/B (3+ tasks per arm), interactive TUI commands and 10,000-task journal timing in OpenCode remain UNKNOWN.
+- **Verified:** 66/66 deterministic tests (including GUI guards: `pad` instead of `p`, `status-info-bg`, contextual `feedback`, `hdr.filter(Boolean)`, three tabs, `statCol`/`armValue`, no old `renderControls`, project-switch race; subscription-race CASE-0027 and 0.4.0 integration of schedule/profile/prompt hash/tool bytes/parallel warning; fs-store `.bak`, fallback crash and event-log archive tests; project isolation; report delta “—” when one arm has no tasks); live checks of 0.3.0/0.3.4/0.3.5 on OpenCode 2.6.6; 0.3.5 and 0.4.0 published (0.4.0 npm tarball matches HEAD; global CLI `ab-lab` updated to 0.4.0; npm plugin entry added to the global OpenCode config); live lab smoke A=1/B=1 with `opencode-dcp@2.0.6` in [docs/LAB_TEST.md](docs/LAB_TEST.md); detailed records in [docs/VERIFICATION.md](docs/VERIFICATION.md). Live visual confirmation of 0.4.0, a full multi-task A/B (3+ tasks per arm), interactive TUI commands and 10,000-task journal timing in OpenCode remain UNKNOWN.
 - **GUI panel:** RPC envelope unwrapping and host enum validation were fixed in 0.2.1/0.2.2; 0.3.2 replaced the invalid `p` prop with `pad`; 0.3.3 completed the design audit; 0.3.4 reorganized the panel into Overview / Result / Settings tabs with a compact Summary card; 0.4.0 adds profile/schedule/tariff fields in Settings, live parallel warning on Overview and the chip, tool/cost/profile lines on Result. Visual confirmation in Desktop 2.6.6 after installing 0.4.0 is still to be done by the user.
 - **Live A/B validation (partial):** the mechanics passed the recorded smoke test with `opencode-dcp@2.0.6` (A=1, B=1, DCP active only in B, both tasks included; see [docs/LAB_TEST.md](docs/LAB_TEST.md)). A full multi-task A/B (3+ tasks per arm), quality ratings and complete visual Desktop confirmation are still pending; the real A/B trial in a normal project is not yet statistically meaningful.
 - `/ab-status`, `/ab-report`, `/ab-rate`, `/ab-pause`, `/ab-stop` are registered by the plugin but were not exercised interactively in the TUI at release time.
@@ -221,7 +221,7 @@ Versioning: `package.json` is the single source of truth. After adding a `CHANGE
 
 **Неофициальный серверный + GUI-плагин для OpenCode V2 / OpenCode Desktop** (`opencode-ab-lab`) — во время обычной работы автоматически сравнивает режим без плагинов оптимизации (плечо A) и с ними (плечо B), пишет локальные логи и отчёт для ИИ-анализа. Серверная часть работает в сервере OpenCode, который обслуживает OpenCode Desktop (CLI OpenCode, подключённый к этому серверу, тоже его загружает); GUI-часть добавляет индикатор и боковую панель в OpenCode Desktop. OpenCode и OpenCode Desktop развивает команда OpenCode ([opencode.ai](https://opencode.ai)); это неофициальный общественный плагин, не связанный с командой OpenCode и не одобренный ею.
 
-**Состояние:** публичный репозиторий, версия 0.4.0, лицензия MIT. В npm опубликована версия 0.3.5 (`latest`); 0.4.0 готовится к публикации. Автотесты: 66/66 проходят (`npm test`); живой лабораторный smoke-тест A=1/B=1 с `opencode-dcp@2.0.6` записан в [docs/LAB_TEST.md](docs/LAB_TEST.md). Полный A/B на 3+ задачи на плечо, полная визуальная проверка Desktop и интерактивные TUI-команды ещё впереди.
+**Состояние:** публичный репозиторий, версия 0.4.0, лицензия MIT. В npm опубликована версия 0.4.0 (`latest`, 23.12.2026); глобальный CLI `ab-lab` обновлён до 0.4.0, npm-пакет `opencode-ab-lab@0.4.0` добавлен в глобальный конфиг OpenCode. Автотесты: 66/66 проходят (`npm test`); живой лабораторный smoke-тест A=1/B=1 с `opencode-dcp@2.0.6` записан в [docs/LAB_TEST.md](docs/LAB_TEST.md). Полный A/B на 3+ задачи на плечо, полная визуальная проверка Desktop и интерактивные TUI-команды ещё впереди.
 
 ## Быстрая установка
 
@@ -230,11 +230,11 @@ Versioning: `package.json` is the single source of truth. After adding a `CHANGE
 Нужен OpenCode Desktop 2.6.6+ для GUI-панели (GUI-контракт `1.22`) и OpenCode 2.6.6+ с серверным plugin API 2.5+ для серверной части:
 
 ```sh
-opencode plugin add opencode-ab-lab@0.4.0     # из npm (0.4.0 готовится к публикации; npm latest пока 0.3.5)
+opencode plugin add opencode-ab-lab@0.4.0     # из npm (latest 0.4.0)
 opencode plugin add github:sunpole/opencode-ab-lab   # или напрямую с GitHub
 ```
 
-Закрепить версию: `opencode plugin add github:sunpole/opencode-ab-lab#v0.4.0` (после публикации тега 0.4.0).
+Закрепить версию: `opencode plugin add github:sunpole/opencode-ab-lab#v0.4.0` (тег `v0.4.0` опубликован 24.12.2026).
 
 Проверьте, что плагин активен: `opencode plugin list` должен показать `u-ab-lab`. OpenCode перезагружает плагины автоматически; при необходимости используйте `/reload` или `opencode service restart`. При первом запуске OpenCode Desktop попросит подтвердить GUI-часть — она запрашивает только capability `server-rpc` (без сети). Индикатор `AB Lab · A · 30%` появится в заголовке сессии; клик по нему или команда `AB Lab` открывает боковую панель.
 
@@ -289,7 +289,7 @@ GUI-часть (`gui/`) общается с серверной частью то
 - **CLI `ab-lab`** (ставится вместе с пакетом, без зависимостей):
 
   ```sh
-  npm install -g opencode-ab-lab@0.4.0   # 0.4.0 готовится; npm latest пока 0.3.5
+  npm install -g opencode-ab-lab@0.4.0   # current release (latest 0.4.0)
   ab-lab status
   ab-lab config set --plugins opencode-dcp@2.0.6 --block-tasks 1 --start-arm A
   ab-lab report --json      # машиночитаемая сводка; --md — полный report.md
@@ -388,7 +388,7 @@ GUI-часть (`gui/`) общается с серверной частью то
 
 ## Разработка и тесты
 
-Нужен Node.js 20+. Шага сборки нет: `src/index.ts` загружается сервером OpenCode напрямую и импортирует чистую логику из `src/core.mjs` и безопасную запись файлов из `src/fs-store.mjs`; GUI-часть `gui/init.js` — обычный CommonJS, загружаемый OpenCode Desktop (contract `1.22`). Связь — через RPC `u-ab-lab` (`src/rpc-contract.mjs`, `src/rpc.ts`). CLI/MCP-слой лежит в `bin/` (без зависимостей; только встроенные модули `node:` и RPC локального сервера) и описан в `docs/API.md`. Что именно проверено для 0.3.4 (опубликована) и 0.3.5 (локальная ветка аудита) — в [docs/VERIFICATION.md](docs/VERIFICATION.md).
+Нужен Node.js 20+. Шага сборки нет: `src/index.ts` загружается сервером OpenCode напрямую и импортирует чистую логику из `src/core.mjs` и безопасную запись файлов из `src/fs-store.mjs`; GUI-часть `gui/init.js` — обычный CommonJS, загружаемый OpenCode Desktop (contract `1.22`). Связь — через RPC `u-ab-lab` (`src/rpc-contract.mjs`, `src/rpc.ts`). CLI/MCP-слой лежит в `bin/` (без зависимостей; только встроенные модули `node:` и RPC локального сервера) и описан в `docs/API.md`. Что именно проверено для 0.3.4/0.3.5 (опубликованы) и 0.4.0 (опубликована 23.12.2026; npm tarball совпадает с HEAD) — в [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ```sh
 git clone https://github.com/sunpole/opencode-ab-lab.git
@@ -404,7 +404,7 @@ npm test
 
 ## Известные ограничения проверки
 
-- **Проверено:** 66/66 детерминированных тестов (включая GUI-guard: `pad` вместо `p`, `status-info-bg`, `feedback`, `hdr.filter(Boolean)`, три вкладки, `statCol`/`armValue`, mock-тест гонки проекта; mock-тест CASE-0027 и интеграционный тест 0.4.0: расписание/профиль/хеш промпта/байты инструментов/живое предупреждение `parallel`; тесты `fs-store` на `.bak`, сбой запасной записи и архивы журнала; изоляцию проектов; дельту «—»); живые проверки 0.3.0/0.3.4/0.3.5 на OpenCode 2.6.6; 0.3.5 опубликована и загружена в реальный профиль; живой smoke A=1/B=1 с `opencode-dcp@2.0.6` в [docs/LAB_TEST.md](docs/LAB_TEST.md); подробный отчёт — в [docs/VERIFICATION.md](docs/VERIFICATION.md). Живая визуальная проверка 0.4.0, полный A/B 3+ задачи на плечо, интерактивные TUI-команды и время загрузки журнала на 10 000 задач — UNKNOWN.
+- **Проверено:** 66/66 детерминированных тестов (включая GUI-guard: `pad` вместо `p`, `status-info-bg`, `feedback`, `hdr.filter(Boolean)`, три вкладки, `statCol`/`armValue`, mock-тест гонки проекта; mock-тест CASE-0027 и интеграционный тест 0.4.0: расписание/профиль/хеш промпта/байты инструментов/живое предупреждение `parallel`; тесты `fs-store` на `.bak`, сбой запасной записи и архивы журнала; изоляцию проектов; дельту «—»); живые проверки 0.3.0/0.3.4/0.3.5 на OpenCode 2.6.6; 0.3.5 и 0.4.0 опубликованы (npm tarball 0.4.0 совпадает с HEAD; глобальный CLI `ab-lab` обновлён до 0.4.0; npm-пакет добавлен в глобальный конфиг OpenCode); живой smoke A=1/B=1 с `opencode-dcp@2.0.6` в [docs/LAB_TEST.md](docs/LAB_TEST.md); подробный отчёт — в [docs/VERIFICATION.md](docs/VERIFICATION.md). Живая визуальная проверка 0.4.0, полный A/B 3+ задачи на плечо, интерактивные TUI-команды и время загрузки журнала на 10 000 задач — UNKNOWN.
 - **GUI-панель:** разворачивание RPC-обёртки `{ output }` и проверка enum-свойств хоста исправлены в 0.2.1/0.2.2; в 0.3.2 несуществующий prop `p` заменён на `pad`; в 0.3.3 завершён аудит дизайна; в 0.3.4 панель перестроена во вкладки «Обзор / Результат / Настройки» с компактной карточкой «Итог»; в 0.4.0 добавлены поля профиля/расписания/тарифа в «Настройках», живое предупреждение о параллельной сессии в «Обзоре» и чипе, строки инструментов/стоимости/профилей в «Результате». Визуальное подтверждение в OpenCode Desktop 2.6.6 после установки 0.4.0 — за пользователем.
 - **Ещё не проверено с настоящим плагином оптимизации:** реальное переключение A↔B в обычном проекте (загрузка/выгрузка проверяемого плагина после перезаписи управляемого конфига). Пробный прогон 0.3.0 в `F:\SYSTEM_DATA_WIN11\Temp\opencode\ab-trial` оказался недействительным из-за утечки событий между проектами; для 0.3.4 подготовлен чистый пробный проект `F:\SYSTEM_DATA_WIN11\Temp\opencode\ab-trial-v2`. Переход в плечо B и фактическая загрузка плагина в B пока не подтверждены. Статус: IN PROGRESS / UNKNOWN. См. [docs/VERIFICATION.md](docs/VERIFICATION.md).
 - Команды `/ab-status`, `/ab-report`, `/ab-rate`, `/ab-pause`, `/ab-stop` зарегистрированы плагином, но на момент выпуска не нажимались в интерактивном TUI.
@@ -421,7 +421,7 @@ npm test
 - **Разработка с помощью ИИ:** **DeepSeek V4.1 Flash 1214 (Max)** (`deepseek-v4.1-flash`, reasoning effort `max`) — см. [CREDITS.md](CREDITS.md).
 - **Лицензия:** [MIT](LICENSE). Сопровождающий: [@sunpole](https://github.com/sunpole).
 - **Безопасность:** [SECURITY.md](SECURITY.md). Чек-лист релиза: [PUBLISHING.md](PUBLISHING.md).
-- **Пакет в npm:** текущий `latest` — 0.3.5; версия 0.4.0 готовится к публикации; живой smoke-тест A/B записан в [docs/LAB_TEST.md](docs/LAB_TEST.md).
+- **Пакет в npm:** текущий `latest` — 0.4.0 (опубликована 23.12.2026; GitHub release v0.4.0 — 24.12.2026); глобальный CLI обновлён до 0.4.0; живой smoke-тест A/B записан в [docs/LAB_TEST.md](docs/LAB_TEST.md).
 - Версии: единственный источник — `package.json`; `npm run version:sync` обновляет `src/core.mjs`, `VERSION.txt` и ссылки в README, `npm test` проверяет согласованность (подробнее — в [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ---
