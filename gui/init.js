@@ -247,7 +247,17 @@ module.exports = plugin.defineWindow((ctx) => {
     });
   }
 
-  const ACTION_CARD = { save: "settings", pause: "quick", stop: "quick", start: "quick", switch: "diag", rate: "rating" };
+  const ACTION_CARD = {
+    save: "settings",
+    pause: "quick",
+    stop: "quick",
+    start: "quick",
+    armA: "arm",
+    armB: "arm",
+    diagA: "diag",
+    diagB: "diag",
+    rate: "rating",
+  };
 
   function runAction(name, sessionId, fn, noticeKey) {
     if (state.busy || disposed) return;
@@ -372,8 +382,10 @@ module.exports = plugin.defineWindow((ctx) => {
     runAction("start", sessionId, () => rpc("saveConfig", { enabled: true }, sessionId), "notice.started");
   }
 
-  function forceSwitch(sessionId) {
-    runAction("switch", sessionId, () => rpc("switchArm", {}, sessionId), "notice.switched");
+  function switchToArm(sessionId, arm, diag) {
+    const a = arm === "B" ? "B" : "A";
+    const action = (diag ? "diag" : "arm") + a;
+    runAction(action, sessionId, () => rpc("switchArm", { arm: a }, sessionId), a === "B" ? "notice.armB" : "notice.armA");
   }
 
   function rateLast(sessionId, rating) {
@@ -539,6 +551,35 @@ module.exports = plugin.defineWindow((ctx) => {
     return out;
   }
 
+  /** Two direct arm buttons: A (standard) and B (with tested plugins). The current arm is highlighted and disabled. */
+  function armSwitchRow(d, view, sessionId, diag) {
+    const busy = !!state.busy;
+    const observe = !!(d.experiment && d.experiment.observeOnly);
+    const locked = busy || !d.enabled || d.paused || observe;
+    const isA = d.arm === "A";
+    const isB = d.arm === "B";
+    const actionA = (diag ? "diag" : "arm") + "A";
+    const actionB = (diag ? "diag" : "arm") + "B";
+    return ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+      ui.button({
+        key: diag ? "ab-lab:diag-a" : "ab-lab:arm-a",
+        text: busy === actionA ? I18n.T("status.loading") : I18n.T("action.armA"),
+        variant: isA ? "primary" : "outline",
+        size: "small",
+        disabled: locked || isA,
+        onPress: view.Handler(() => switchToArm(sessionId, "A", diag)),
+      }),
+      ui.button({
+        key: diag ? "ab-lab:diag-b" : "ab-lab:arm-b",
+        text: busy === actionB ? I18n.T("status.loading") : I18n.T("action.armB"),
+        variant: isB ? "primary" : "outline",
+        size: "small",
+        disabled: locked || isB,
+        onPress: view.Handler(() => switchToArm(sessionId, "B", diag)),
+      }),
+    ]);
+  }
+
   function setTab(tab) {
     state.tab = tab === "result" ? "result" : tab === "settings" ? "settings" : "overview";
     triggerChange();
@@ -675,6 +716,11 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.badge({ text: collectingText, variant: collectingVariant }),
       ]),
     );
+
+    if (d.config && Array.isArray(d.config.testedPlugins) && d.config.testedPlugins.length) {
+      kids.push(armSwitchRow(d, view, sessionId, false));
+      kids.push(...feedback("arm"));
+    }
 
     const actual = d.actual || {};
     const actualOk = !!actual.known && !!actual.matched;
@@ -1119,6 +1165,7 @@ module.exports = plugin.defineWindow((ctx) => {
             triggerChange();
           }),
         }),
+        labelText(I18n.T("field.startArmHint")),
       ]),
     );
 
@@ -1146,21 +1193,9 @@ module.exports = plugin.defineWindow((ctx) => {
       ]),
     );
 
-    const observe = !!(d.experiment && d.experiment.observeOnly);
     const diagKids = [];
     diagKids.push(labelText(I18n.T("diag.note")));
-    diagKids.push(
-      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
-        ui.button({
-          key: "ab-lab:switch",
-          text: busy === "switch" ? I18n.T("status.loading") : I18n.T("action.switchArm"),
-          variant: "outline",
-          size: "small",
-          disabled: busy || !d.enabled || d.paused || observe,
-          onPress: view.Handler(() => forceSwitch(sessionId)),
-        }),
-      ]),
-    );
+    diagKids.push(armSwitchRow(d, view, sessionId, true));
     diagKids.push(...feedback("diag"));
     kids.push(
       ui.collapsible(

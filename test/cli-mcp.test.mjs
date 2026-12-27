@@ -356,6 +356,8 @@ test("CLI runCli: config get/set, pause/resume/start/stop/switch-arm/rate", asyn
     [["start"], "saveConfig", { enabled: true }],
     [["stop"], "stopExperiment", {}],
     [["switch-arm"], "switchArm", {}],
+    [["switch-arm", "--arm", "A"], "switchArm", { arm: "A" }],
+    [["switch-arm", "--arm=b"], "switchArm", { arm: "B" }],
     [["rate", "good"], "rate", { rating: "good" }],
   ]
   for (const [argv, method, input] of seq) {
@@ -370,6 +372,11 @@ test("CLI runCli: config get/set, pause/resume/start/stop/switch-arm/rate", asyn
   code = await runCli(["rate"], { ...ioNoRating, rpc: fakeRpc(), env: {}, cwd: "E:/cwd" })
   assert.equal(code, 1)
   assert.ok(ioNoRating.err.includes("good, bad"))
+
+  const ioBadArm = capturingIo()
+  code = await runCli(["switch-arm", "--arm", "C"], { ...ioBadArm, rpc: fakeRpc(), env: {}, cwd: "E:/cwd" })
+  assert.equal(code, 1)
+  assert.ok(ioBadArm.err.includes("--arm: ожидается A или B"))
 })
 
 test("CLI runCli: mcp-config, help, version, неизвестная команда и ошибка RPC", async () => {
@@ -473,6 +480,8 @@ test("MCP: initialize, ping, notifications, tools/list, неизвестный �
     assert.equal(t.inputSchema.type, "object")
     assert.ok(t.description.length > 20)
   }
+  const switchTool = list.result.tools.find((t) => t.name === "ab_lab_switch_arm")
+  assert.deepEqual(switchTool.inputSchema.properties.arm.enum, ["A", "B"])
 
   const unknown = await handleMessage({ jsonrpc: "2.0", id: 5, method: "nope/method" })
   assert.equal(unknown.error.code, -32601)
@@ -524,6 +533,8 @@ test("MCP: tools/call для всех инструментов, project по у�
     ["ab_lab_start", {}, "saveConfig", { enabled: true }],
     ["ab_lab_stop", {}, "stopExperiment", {}],
     ["ab_lab_switch_arm", {}, "switchArm", {}],
+    ["ab_lab_switch_arm", { arm: "A" }, "switchArm", { arm: "A" }],
+    ["ab_lab_switch_arm", { arm: "b" }, "switchArm", { arm: "B" }],
     ["ab_lab_rate", { rating: "bad" }, "rate", { rating: "bad" }],
   ]
   for (const [name, args, method, input] of seq) {
@@ -532,6 +543,9 @@ test("MCP: tools/call для всех инструментов, project по у�
     assert.equal(rpc.calls.at(-1).method, method)
     assert.deepEqual(rpc.calls.at(-1).input, input)
   }
+  r = await call(11, "ab_lab_switch_arm", { project: "E:/explicit", arm: "C" })
+  assert.equal(r.result.isError, true)
+  assert.ok(r.result.content[0].text.includes("A или B"))
   r = await call(11, "ab_lab_rate", { project: "E:/explicit" })
   assert.equal(r.result.isError, true)
   assert.ok(r.result.content[0].text.includes("rating"))
@@ -696,6 +710,8 @@ test("CLI runCli: --json изменяющих команд, config get JSON, --m
     [["start"], "saveConfig", { enabled: true }, "Сбор запущен."],
     [["stop"], "stopExperiment", {}, "Эксперимент остановлен"],
     [["switch-arm"], "switchArm", {}, "Плечо переключено"],
+    [["switch-arm", "--arm", "B"], "switchArm", { arm: "B" }, "Плечо B включено"],
+    [["switch-arm", "--arm", "A"], "switchArm", { arm: "A" }, "Плечо A включено"],
     [["rate", "5"], "rate", { rating: "5" }, "Оценка сохранена"],
   ]
   for (const [argv, method, input, message] of seq) {

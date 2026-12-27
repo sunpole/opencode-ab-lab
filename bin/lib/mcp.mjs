@@ -98,8 +98,16 @@ export const MCP_TOOLS = [
   },
   {
     name: "ab_lab_switch_arm",
-    description: "Диагностика: принудительно переключить плечо A↔B для следующих корневых сессий, не дожидаясь порога токенов/задач. Закрывает текущий блок.",
-    inputSchema: { type: "object", properties: { project: PROJECT_PROP }, additionalProperties: false },
+    description:
+      "Включить выбранное плечо для следующих корневых сессий (arm: \"A\" — стандартная работа без проверяемых плагинов, \"B\" — с проверяемыми плагинами) или принудительно переключить A↔B без arm, не дожидаясь порога токенов/задач. Закрывает текущий блок; текущая сессия плечо не меняет.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: PROJECT_PROP,
+        arm: { type: "string", enum: ["A", "B"], description: "Какое плечо включить: A — стандарт, B — с проверяемыми плагинами; без arm — переключить A↔B" },
+      },
+      additionalProperties: false,
+    },
   },
 ]
 
@@ -137,6 +145,7 @@ export function compactStatus(s) {
     dataDir: s.dataDir,
     reportPath: s.reportPath,
     ...(s.ratedTask ? { ratedTask: s.ratedTask, rating: s.rating } : {}),
+    ...(s.switched !== undefined ? { switched: s.switched } : {}),
   }
 }
 
@@ -218,7 +227,13 @@ export function createMcpHandler({ rpc, version = readVersion(), env = process.e
           return textResult(compactStatus(await rpc("stopExperiment", {}, opts)))
         }
         case "ab_lab_switch_arm": {
-          return textResult(compactStatus(await rpc("switchArm", {}, opts)))
+          const input = {}
+          if (args.arm !== undefined && args.arm !== null && args.arm !== "") {
+            const arm = String(args.arm).trim().toUpperCase()
+            if (arm !== "A" && arm !== "B") return errorResult("Поле arm должно быть A или B.")
+            input.arm = arm
+          }
+          return textResult(compactStatus(await rpc("switchArm", input, opts)))
         }
         case "ab_lab_rate": {
           if (args.rating === undefined || args.rating === null || args.rating === "") return errorResult("Поле rating обязательно: good | bad | 1..5")

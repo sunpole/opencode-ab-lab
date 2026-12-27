@@ -58,7 +58,14 @@ export const RPC_DEFINITION = {
       },
       output: OBJECT_OUTPUT,
     },
-    switchArm: { input: EMPTY_INPUT, output: OBJECT_OUTPUT },
+    switchArm: {
+      input: {
+        type: "object",
+        properties: { arm: { type: "string", enum: ["A", "B"] } },
+        additionalProperties: false,
+      },
+      output: OBJECT_OUTPUT,
+    },
     stopExperiment: { input: EMPTY_INPUT, output: OBJECT_OUTPUT },
   },
   events: {},

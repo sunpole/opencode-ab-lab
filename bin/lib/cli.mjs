@@ -17,7 +17,7 @@ export const HELP = `ab-lab — CLI для плагина AB Lab (OpenCode V2 / 
                     [--block-tasks <N>] [--switch-every-minutes <N>] [--profile <имя>]
                     [--pricing <in,out,cacheRead,cacheWrite>] [--start-arm A|B] [--preview-chars <N>]
                     [--manage-config true|false] [--paused true|false] [--enabled true|false] [--json]
-  ab-lab pause|resume|start|stop|switch-arm [--project <папка>] [--json]
+  ab-lab pause|resume|start|stop|switch-arm [--arm A|B] [--project <папка>] [--json]
   ab-lab rate <good|bad|1-5> [--project <папка>] [--json]
   ab-lab mcp-config
   ab-lab mcp
@@ -30,7 +30,7 @@ export const HELP = `ab-lab — CLI для плагина AB Lab (OpenCode V2 / 
   config set    изменить настройки (.opencode/ab-lab.jsonc в проекте; смена плагинов начинает новый эксперимент)
   pause/resume  пауза/продолжить измерения (плечо и проектный конфиг не меняются)
   start/stop    запустить сбор / остановить эксперимент (stop возвращает проектный конфиг в плечо A)
-  switch-arm    диагностическое переключение плеча A↔B для следующих корневых сессий
+  switch-arm    включить плечо A или B (--arm A|B) или переключить A↔B (без --arm) для следующих корневых сессий
   rate          оценить последнюю завершённую задачу (good | bad | 1-5)
   mcp-config    вывести JSON-фрагмент для opencode.jsonc (mcp.servers.ab-lab)
   mcp           запустить MCP-сервер (stdio) для этого плагина
@@ -57,6 +57,7 @@ const VALUE_FLAGS = {
   "manage-config": "manageProjectConfig",
   paused: "paused",
   enabled: "enabled",
+  arm: "arm",
 }
 const BOOL_FLAGS = new Set(["json", "md", "help", "version"])
 
@@ -289,8 +290,17 @@ export async function runCli(argv, ctx = {}) {
         return 0
       }
       case "switch-arm": {
-        const s = await rpc("switchArm", {}, opts)
-        outputStatus(s, "Плечо переключено для следующих корневых сессий.")
+        let input = {}
+        let message = "Плечо переключено для следующих корневых сессий."
+        if (flags.arm !== undefined) {
+          const arm = String(flags.arm).trim().toUpperCase()
+          if (arm !== "A" && arm !== "B") throw new CliError("--arm: ожидается A или B")
+          input = { arm }
+          message = arm === "A" ? "Плечо A включено для следующих корневых сессий." : "Плечо B включено для следующих корневых сессий."
+        }
+        const s = await rpc("switchArm", input, opts)
+        if (input.arm && s && s.switched === false) message = `Плечо ${input.arm} уже включено.`
+        outputStatus(s, message)
         return 0
       }
       case "rate": {

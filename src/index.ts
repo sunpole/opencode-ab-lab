@@ -861,13 +861,18 @@ export default Plugin.define({
       await writeOutputs(at)
     }
 
-    async function forceSwitch(at = Date.now()) {
+    async function forceSwitch(at = Date.now(), target) {
       if (!config.testedPlugins.length) throw new Error("Проверяемые плагины не заданы — переключать нечего.")
       if (stopped) throw new Error("Сбор остановлен — сначала возобновите эксперимент.")
       if (config.paused) throw new Error("Измерения на паузе — сначала продолжите сбор.")
-      await closeActiveRoots(at)
       const from = state.arm
-      const to = otherArm(from)
+      const requested = target === "A" || target === "B" ? target : null
+      const to = requested || otherArm(from)
+      if (to === from) {
+        const payload = await statusPayload(at)
+        return { ...payload, arm: to, switched: false }
+      }
+      await closeActiveRoots(at)
       const tokensSpent = state.tokensInBlock
       const tasksSpent = state.tasksInBlock || 0
       state = { ...state, arm: to, blockIndex: state.blockIndex + 1, tokensInBlock: 0, tasksInBlock: 0, switches: state.switches + 1, lastSwitchAt: at, updatedAt: at }
@@ -887,7 +892,7 @@ export default Plugin.define({
       await syncConfig(to)
       await saveState(at)
       await writeOutputs(at)
-      return statusPayload(at)
+      return { ...(await statusPayload(at)), arm: to, switched: true }
     }
 
     async function rateLastTask(value, at = Date.now()) {
@@ -949,8 +954,12 @@ export default Plugin.define({
           return { ...payload, ratedTask: res.task.id, rating: res.rating }
         })
       },
-      async switchArm() {
-        return enqueue(() => forceSwitch())
+      async switchArm(input) {
+        return enqueue(() => {
+          const arm = input && typeof input === "object" ? input.arm : undefined
+          if (arm !== undefined && arm !== "A" && arm !== "B") throw new Error("Плечо должно быть A или B.")
+          return forceSwitch(Date.now(), arm)
+        })
       },
       async stopExperiment() {
         return enqueue(async () => {

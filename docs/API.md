@@ -39,7 +39,7 @@ AB Lab (`opencode-ab-lab`, начиная с 0.3.0) даёт три програ
 | `saveConfig` | любые из `testedPlugins` (string[]), `blockTokens` (1000…1e9), `blockTasks` (0…1000), `switchEveryMinutes` (0…10080), `startArm` (`"A"`/`"B"`), `promptPreviewChars` (0…300), `profile` (строка до 64), `pricing` (`{input, output, cacheRead, cacheWrite}` $ за 1M токенов), `manageProjectConfig`, `paused`, `enabled` | Меняет `.opencode/ab-lab.jsonc` в проекте; смена `testedPlugins`/версий начинает новый эксперимент; непустой `profile` запоминает набор плагинов в `profiles`; возвращает новый статус |
 | `pause` | `{ "paused": true \| false }` | Пауза/продолжить измерения: события и ротация не идут, плечо и проектный конфиг не меняются |
 | `rate` | `{ "rating": "good" \| "bad" \| "1"…"5" }` | Оценка последней завершённой задачи текущего эксперимента |
-| `switchArm` | `{}` | Диагностика: принудительно переключить плечо A↔B для следующих корневых сессий (закрывает блок) |
+| `switchArm` | `{}` или `{ "arm": "A" \| "B" }` | Принудительно включить плечо `A` или `B` (кнопки A/B в панели) или переключить A↔B без `arm` для следующих корневых сессий; закрывает текущий блок (`switched: true`), повтор текущего плеча — без изменений (`switched: false`), текущая сессия плечо не меняет |
 | `stopExperiment` | `{}` | Остановить сбор (`enabled=false`) и вернуть управляемый `.opencode/opencode.jsonc` в стандартное состояние (плечо A, без проверяемых плагинов) |
 
 ### Примеры
@@ -109,7 +109,7 @@ ab-lab config get [--project <dir>] [--json]
 ab-lab config set [--project <dir>] [--plugins <spec>[,<spec>...]]... [--block-tokens <N>] [--block-tasks <N>]
                   [--start-arm A|B] [--preview-chars <N>] [--manage-config true|false]
                   [--paused true|false] [--enabled true|false] [--json]
-ab-lab pause | resume | start | stop | switch-arm [--project <dir>] [--json]
+ab-lab pause | resume | start | stop | switch-arm [--arm A|B] [--project <dir>] [--json]
 ab-lab rate <good|bad|1-5> [--project <dir>] [--json]
 ab-lab mcp-config
 ab-lab mcp
@@ -121,7 +121,7 @@ ab-lab help | version
 - `config set` — изменения уходят в `.opencode/ab-lab.jsonc`; `--plugins ""` очищает список (режим наблюдения); смена списка/версии плагина начинает новый эксперимент.
 - `pause`/`resume` — измерения на паузе/продолжены (плечо и проектный конфиг не меняются); `stop` — остановить эксперимент и вернуть проектный конфиг в стандарт (плечо A); `start` — возобновить сбор.
 - `rate` — оценить последнюю завершённую задачу (попадает в отчёт рядом с токенами).
-- `switch-arm` — диагностическое принудительное переключение плеча.
+- `switch-arm` — принудительно включить плечо для следующих корневых сессий: `--arm A` (стандарт) или `--arm B` (с проверяемыми плагинами); без `--arm` переключает A↔B.
 - `mcp-config` — печатает готовый JSON-фрагмент `mcp.servers.ab-lab` с абсолютным путём к `ab-lab-mcp`.
 - `mcp` — запускает MCP-сервер (stdio) — то же, что `ab-lab-mcp`.
 
@@ -131,7 +131,9 @@ ab-lab help | version
 cd /path/to/test-project
 ab-lab config set --plugins opencode-dcp@2.0.6 --block-tokens 150000 --block-tasks 1 --start-arm A
 ab-lab status
+ab-lab switch-arm --arm B   # сразу включить плечо B для следующих корневых сессий (кнопка B в панели)
 # ... работа в OpenCode: одна задача = новая корневая сессия ...
+ab-lab switch-arm --arm A   # вернуть стандартное плечо A
 ab-lab rate good
 ab-lab report --json
 ab-lab report --md > report.md
@@ -193,7 +195,7 @@ MCP-сервер работает по stdio (JSON-RPC 2.0, newline-delimited) �
 | `ab_lab_pause` / `ab_lab_resume` | `project?` | Пауза/продолжить измерения |
 | `ab_lab_start` / `ab_lab_stop` | `project?` | Запустить сбор / остановить эксперимент (проектный конфиг → стандарт, плечо A) |
 | `ab_lab_rate` | `project?`, `rating` (`good`\|`bad`\|`1`…`5`) | Оценить последнюю завершённую задачу |
-| `ab_lab_switch_arm` | `project?` | Диагностика: принудительно переключить плечо A↔B |
+| `ab_lab_switch_arm` | `project?`, `arm?` (`"A"`\|`"B"`) | Включить плечо `arm` (`A` — стандарт без плагинов, `B` — с проверяемыми плагинами) для следующих корневых сессий; без `arm` — принудительно переключить A↔B |
 
 Ответ каждого инструмента — JSON текстом в `content[0].text`; ошибки возвращаются с `isError: true` и текстом ошибки (с подсказкой).
 

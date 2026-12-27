@@ -75,9 +75,9 @@ test("GUI: ответ действия из проекта A после пере
       if (name === "I18n") return { T: (k) => ru[k] || k, Locale: () => ({ id: "ru" }), Changed: { Connect: () => {} } }
       if (name === "Server") {
         return {
-          RpcAsync: async (_id, method, _input, opts) => {
+          RpcAsync: async (_id, method, input, opts) => {
             const dir = opts && opts.directory ? opts.directory : "NONE"
-            rpcLog.push({ method, dir })
+            rpcLog.push({ method, dir, input })
             if (method === "status") return { ok: true, json: { output: dir === "F:/projA" ? statusA : statusB } }
             if (method === "report") return { ok: false, status: 500, error: "no report" }
             if (method === "pause") return await new Promise((res) => { resolvePause = (v) => res({ ok: true, json: { output: v } }) })
@@ -138,6 +138,12 @@ test("GUI: ответ действия из проекта A после пере
     for (const child of node.kids || []) findButton(child, key, out)
     return out
   }
+  const findAny = (node, type, out = []) => {
+    if (!node || typeof node !== "object") return out
+    if (node.type === type) out.push(node)
+    for (const child of node.kids || []) findAny(child, type, out)
+    return out
+  }
   const texts = (node, out = []) => {
     if (!node || typeof node !== "object") return out
     if (node.type === "text" && node.kids && typeof node.kids[0] === "string") out.push(node.kids[0])
@@ -172,4 +178,24 @@ test("GUI: ответ действия из проекта A после пере
   assert.equal(finalText.includes("111"), false, "данные проекта A не должны попадать в панель проекта B")
   const lateCalls = rpcLog.slice(logIndexAfterSwitch)
   assert.equal(lateCalls.some((call) => call.dir === "F:/projA"), false, "устаревшее действие A не запускает запросы к проекту A после переключения")
+
+  // 0.4.1: две прямые кнопки плеч на «Обзоре» и в «Диагностике»; кнопка передаёт выбранное плечо в switchArm.
+  const ov = panelSpec.render(view, { sessionId: "sesB" })
+  const armA = findButton(ov, "ab-lab:arm-a")[0]
+  const armB = findButton(ov, "ab-lab:arm-b")[0]
+  assert.ok(armA && armB, "на обзоре есть кнопки A и B")
+  assert.equal(armB.props.disabled, true, "текущее плечо B подсвечено и не нажимается повторно")
+  assert.equal(armA.props.disabled, false, "другое плечо A доступно")
+  const logBeforeArm = rpcLog.length
+  armA.props.onPress()
+  await flush(8)
+  const switchCall = rpcLog.slice(logBeforeArm).find((call) => call.method === "switchArm")
+  assert.ok(switchCall, "кнопка A вызывает switchArm")
+  assert.deepEqual(switchCall.input, { arm: "A" }, "switchArm получает выбранное плечо A")
+  assert.equal(switchCall.dir, "F:/projB")
+
+  const tabs = findAny(panelSpec.render(view, { sessionId: "sesB" }), "tabs")[0]
+  tabs.props.onChange({ value: "settings" })
+  const settings = panelSpec.render(view, { sessionId: "sesB" })
+  assert.ok(findButton(settings, "ab-lab:diag-a")[0] && findButton(settings, "ab-lab:diag-b")[0], "в Диагностике две кнопки A и B")
 })

@@ -1005,6 +1005,9 @@ test("RPC-контракт: id, версия, методы и схемы", () =>
   assert.deepEqual(RPC_DEFINITION.methods.pause.input.required, ["paused"])
   assert.deepEqual(RPC_DEFINITION.methods.rate.input.required, ["rating"])
   assert.deepEqual(RPC_DEFINITION.methods.rate.input.properties.rating.enum, ["good", "bad", "1", "2", "3", "4", "5"])
+  const sw = RPC_DEFINITION.methods.switchArm.input
+  assert.equal(sw.additionalProperties, false)
+  assert.deepEqual(sw.properties.arm.enum, ["A", "B"])
   assert.deepEqual(RPC_DEFINITION.events, {})
 })
 
@@ -1040,7 +1043,14 @@ test("GUI-манифест и локали: версия, capability server-rpc,
   assert.equal(gui.includes("AB Lab 0.2.x"), false, "в футере загрузки нет устаревшей версии 0.2.x")
   assert.ok(gui.includes("hdr.filter(Boolean)"), "в header row не передаются null-дети")
   assert.ok(gui.includes("status-info-bg"), "плашка observe-only имеет видимый фон")
-  for (const c of ["settings", "diag", "quick", "rating"]) assert.ok(gui.includes(`feedback("${c}")`), `feedback рядом с действием ${c}`)
+  for (const c of ["settings", "diag", "quick", "rating", "arm"]) assert.ok(gui.includes(`feedback("${c}")`), `feedback рядом с действием ${c}`)
+  // two direct arm buttons: A (standard) and B (with plugins) on Overview and in Diagnostics
+  for (const k of ["ab-lab:arm-a", "ab-lab:arm-b", "ab-lab:diag-a", "ab-lab:diag-b", "action.armA", "action.armB", "notice.armA", "notice.armB", "field.startArmHint", "switchToArm(", "armSwitchRow("]) {
+    assert.ok(gui.includes(k), `GUI: кнопки плеч (${k})`)
+  }
+  assert.equal(gui.includes("action.switchArm"), false, "старая кнопка-переключатель A↔B убрана")
+  assert.equal(gui.includes("forceSwitch("), false, "старый обработчик-переключатель убран")
+  assert.ok(gui.includes('rpc("switchArm", { arm:'), "GUI передаёт выбранное плечо в switchArm")
   // panel is split into tabs for quick orientation: Overview / Result / Settings
   for (const t of ["tab.overview", "tab.result", "tab.settings"]) assert.ok(gui.includes(`I18n.T("${t}")`), `вкладка ${t}`)
   assert.ok(gui.includes('ui.tabs({'), "вкладки панели")
