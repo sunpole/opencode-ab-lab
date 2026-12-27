@@ -1043,14 +1043,16 @@ test("GUI-манифест и локали: версия, capability server-rpc,
   assert.equal(gui.includes("AB Lab 0.2.x"), false, "в футере загрузки нет устаревшей версии 0.2.x")
   assert.ok(gui.includes("hdr.filter(Boolean)"), "в header row не передаются null-дети")
   assert.ok(gui.includes("status-info-bg"), "плашка observe-only имеет видимый фон")
-  for (const c of ["settings", "diag", "quick", "rating", "arm"]) assert.ok(gui.includes(`feedback("${c}")`), `feedback рядом с действием ${c}`)
-  // two direct arm buttons: A (standard) and B (with plugins) on Overview and in Diagnostics
-  for (const k of ["ab-lab:arm-a", "ab-lab:arm-b", "ab-lab:diag-a", "ab-lab:diag-b", "action.armA", "action.armB", "notice.armA", "notice.armB", "field.startArmHint", "switchToArm(", "armSwitchRow("]) {
+  for (const c of ["settings", "diag", "quick", "rating", "top"]) assert.ok(gui.includes(`feedback("${c}")`), `feedback рядом с действием ${c}`)
+  // two direct arm buttons: compact A / B in the panel header row next to the tabs + full A / B in Diagnostics
+  for (const k of ["ab-lab:arm-a", "ab-lab:arm-b", "ab-lab:diag-a", "ab-lab:diag-b", "action.armA", "action.armB", "notice.armA", "notice.armB", "field.startArmHint", "switchToArm(", "armButtons(", "const topArms", "...topArms"]) {
     assert.ok(gui.includes(k), `GUI: кнопки плеч (${k})`)
   }
   assert.equal(gui.includes("action.switchArm"), false, "старая кнопка-переключатель A↔B убрана")
   assert.equal(gui.includes("forceSwitch("), false, "старый обработчик-переключатель убран")
+  assert.equal(gui.includes("armSwitchRow("), false, "старая строка кнопок в карточке убрана")
   assert.ok(gui.includes('rpc("switchArm", { arm:'), "GUI передаёт выбранное плечо в switchArm")
+  assert.ok(gui.includes("rootKids.push(...feedback(\"top\"))"), "уведомление о переключении из шапки видно на любой вкладке")
   // panel is split into tabs for quick orientation: Overview / Result / Settings
   for (const t of ["tab.overview", "tab.result", "tab.settings"]) assert.ok(gui.includes(`I18n.T("${t}")`), `вкладка ${t}`)
   assert.ok(gui.includes('ui.tabs({'), "вкладки панели")

@@ -179,11 +179,13 @@ test("GUI: ответ действия из проекта A после пере
   const lateCalls = rpcLog.slice(logIndexAfterSwitch)
   assert.equal(lateCalls.some((call) => call.dir === "F:/projA"), false, "устаревшее действие A не запускает запросы к проекту A после переключения")
 
-  // 0.4.1: две прямые кнопки плеч на «Обзоре» и в «Диагностике»; кнопка передаёт выбранное плечо в switchArm.
+  // 0.4.2: две компактные кнопки плеч A/B в строке вкладок (шапке панели) и в «Диагностике»; кнопка передаёт выбранное плечо в switchArm.
   const ov = panelSpec.render(view, { sessionId: "sesB" })
   const armA = findButton(ov, "ab-lab:arm-a")[0]
   const armB = findButton(ov, "ab-lab:arm-b")[0]
-  assert.ok(armA && armB, "на обзоре есть кнопки A и B")
+  assert.ok(armA && armB, "в шапке панели рядом с вкладками есть кнопки A и B")
+  assert.equal(armA.props.text, "A")
+  assert.equal(armB.props.text, "B")
   assert.equal(armB.props.disabled, true, "текущее плечо B подсвечено и не нажимается повторно")
   assert.equal(armA.props.disabled, false, "другое плечо A доступно")
   const logBeforeArm = rpcLog.length
@@ -193,9 +195,12 @@ test("GUI: ответ действия из проекта A после пере
   assert.ok(switchCall, "кнопка A вызывает switchArm")
   assert.deepEqual(switchCall.input, { arm: "A" }, "switchArm получает выбранное плечо A")
   assert.equal(switchCall.dir, "F:/projB")
+  const topNotice = texts(panelSpec.render(view, { sessionId: "sesB" })).join(" | ")
+  assert.ok(topNotice.includes("Плечо A включено"), "уведомление о переключении из шапки видно сразу")
 
   const tabs = findAny(panelSpec.render(view, { sessionId: "sesB" }), "tabs")[0]
   tabs.props.onChange({ value: "settings" })
   const settings = panelSpec.render(view, { sessionId: "sesB" })
-  assert.ok(findButton(settings, "ab-lab:diag-a")[0] && findButton(settings, "ab-lab:diag-b")[0], "в Диагностике две кнопки A и B")
+  assert.ok(findButton(settings, "ab-lab:arm-a")[0] && findButton(settings, "ab-lab:arm-b")[0], "кнопки A/B остаются в шапке и на вкладке «Настройки»")
+  assert.ok(findButton(settings, "ab-lab:diag-a")[0] && findButton(settings, "ab-lab:diag-b")[0], "в «Диагностике» тоже две кнопки A и B")
 })

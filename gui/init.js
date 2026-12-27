@@ -252,8 +252,8 @@ module.exports = plugin.defineWindow((ctx) => {
     pause: "quick",
     stop: "quick",
     start: "quick",
-    armA: "arm",
-    armB: "arm",
+    armA: "top",
+    armB: "top",
     diagA: "diag",
     diagB: "diag",
     rate: "rating",
@@ -551,8 +551,13 @@ module.exports = plugin.defineWindow((ctx) => {
     return out;
   }
 
-  /** Two direct arm buttons: A (standard) and B (with tested plugins). The current arm is highlighted and disabled. */
-  function armSwitchRow(d, view, sessionId, diag) {
+  /**
+   * Two direct arm buttons: A (standard) and B (with tested plugins).
+   * Top bar (`diag=false`): compact A / B buttons right of the panel tabs, with full names in the tooltip.
+   * Diagnostics (`diag=true`): full labels A · standard / B · with plugins.
+   * The current arm is highlighted and disabled; the other one switches the arm for the next root session.
+   */
+  function armButtons(d, view, sessionId, diag) {
     const busy = !!state.busy;
     const observe = !!(d.experiment && d.experiment.observeOnly);
     const locked = busy || !d.enabled || d.paused || observe;
@@ -560,10 +565,11 @@ module.exports = plugin.defineWindow((ctx) => {
     const isB = d.arm === "B";
     const actionA = (diag ? "diag" : "arm") + "A";
     const actionB = (diag ? "diag" : "arm") + "B";
-    return ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+    return [
       ui.button({
         key: diag ? "ab-lab:diag-a" : "ab-lab:arm-a",
-        text: busy === actionA ? I18n.T("status.loading") : I18n.T("action.armA"),
+        text: busy === actionA ? I18n.T("status.loading") : diag ? I18n.T("action.armA") : "A",
+        label: I18n.T("action.armA"),
         variant: isA ? "primary" : "outline",
         size: "small",
         disabled: locked || isA,
@@ -571,13 +577,14 @@ module.exports = plugin.defineWindow((ctx) => {
       }),
       ui.button({
         key: diag ? "ab-lab:diag-b" : "ab-lab:arm-b",
-        text: busy === actionB ? I18n.T("status.loading") : I18n.T("action.armB"),
+        text: busy === actionB ? I18n.T("status.loading") : diag ? I18n.T("action.armB") : "B",
+        label: I18n.T("action.armB"),
         variant: isB ? "primary" : "outline",
         size: "small",
         disabled: locked || isB,
         onPress: view.Handler(() => switchToArm(sessionId, "B", diag)),
       }),
-    ]);
+    ];
   }
 
   function setTab(tab) {
@@ -716,11 +723,6 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.badge({ text: collectingText, variant: collectingVariant }),
       ]),
     );
-
-    if (d.config && Array.isArray(d.config.testedPlugins) && d.config.testedPlugins.length) {
-      kids.push(armSwitchRow(d, view, sessionId, false));
-      kids.push(...feedback("arm"));
-    }
 
     const actual = d.actual || {};
     const actualOk = !!actual.known && !!actual.matched;
@@ -1195,7 +1197,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const diagKids = [];
     diagKids.push(labelText(I18n.T("diag.note")));
-    diagKids.push(armSwitchRow(d, view, sessionId, true));
+    diagKids.push(ui.row({ w: "full", gap: 6, align: "center", wrap: true }, armButtons(d, view, sessionId, true)));
     diagKids.push(...feedback("diag"));
     kids.push(
       ui.collapsible(
@@ -1316,19 +1318,30 @@ module.exports = plugin.defineWindow((ctx) => {
         return ui.col({ w: "full", gap: 10, pad: 12, fill: "bg-base", scrollY: true }, rootKids);
       }
 
-      rootKids.push(
-        ui.tabs({
-          items: [
-            { id: "overview", label: I18n.T("tab.overview") },
-            { id: "result", label: I18n.T("tab.result") },
-            { id: "settings", label: I18n.T("tab.settings") },
-          ],
-          value: state.tab,
-          variant: "pill",
-          size: "small",
-          onChange: view.Handler((ev) => setTab(ev && ev.value)),
-        }),
-      );
+      const tabsNode = ui.tabs({
+        items: [
+          { id: "overview", label: I18n.T("tab.overview") },
+          { id: "result", label: I18n.T("tab.result") },
+          { id: "settings", label: I18n.T("tab.settings") },
+        ],
+        value: state.tab,
+        variant: "pill",
+        size: "small",
+        onChange: view.Handler((ev) => setTab(ev && ev.value)),
+      });
+      const topArms = d.config && Array.isArray(d.config.testedPlugins) && d.config.testedPlugins.length ? armButtons(d, view, sessionId, false) : [];
+      if (topArms.length) {
+        // Two compact arm buttons A / B sit right of the tabs in the panel header row.
+        rootKids.push(
+          ui.row({ w: "full", gap: 6, align: "center" }, [
+            ui.col({ grow: 1, shrink: true, minW: 0 }, [tabsNode]),
+            ...topArms,
+          ]),
+        );
+        rootKids.push(...feedback("top"));
+      } else {
+        rootKids.push(tabsNode);
+      }
 
       if (state.tab === "result") rootKids.push(renderResult(d, view, sessionId));
       else if (state.tab === "settings") rootKids.push(renderSettings(d, view, sessionId));
